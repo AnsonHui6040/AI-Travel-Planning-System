@@ -342,3 +342,8 @@
 .swap-form select {
   width: 100%;
 }
+
+/* 決策 0012：AI 填寫的資料超過門檻天數 */
+.item-facts dd.risk {
+  color: var(--accent);
+}

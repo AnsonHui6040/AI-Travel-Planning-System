@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
-import { isDayBlocked } from "@atps/core";
+import { AI_FILLED_STALE_DAYS, isDayBlocked } from "@atps/core";
+import { loadStaleAiFilled } from "../../../../lib/server/ai-filled";
 import { planningSteps, type StepKey } from "../../../../lib/now-view";
 import { loadDayDraft } from "../../../../lib/server/day-draft";
 import { loadCandidateList } from "../../../../lib/server/research";
@@ -22,7 +23,7 @@ const JOB_LABELS: Record<string, string> = { queued: "排隊中", running: "研�
 const short = (date: string) => date.slice(5).replace("-", "/");
 
 export async function NowPlanning({ tripId, header }: { tripId: string; header: Extract<TripHeader, { state: "ok" }> }) {
-  const [list, draft] = await Promise.all([loadCandidateList(tripId), loadDayDraft(tripId)]);
+  const [list, draft, stale] = await Promise.all([loadCandidateList(tripId), loadDayDraft(tripId), loadStaleAiFilled(tripId)]);
   const candidates = list.state === "ok" ? list.candidates : [];
   const job = list.state === "ok" ? list.latestJob : null;
   const usable = candidates.filter((c) => c.verificationStatus === "verified" || c.verificationStatus === "partially_verified").length;
@@ -71,6 +72,9 @@ export async function NowPlanning({ tripId, header }: { tripId: string; header: 
       if (canEdit && focus) action = <Link className="primary" href={`${base}/days?date=${focus}`}>批准 {short(focus)}</Link>;
       break;
   }
+
+  // 決策 0012：出發前提醒 AI 填寫、查詢日期超過門檻的地點
+  if (stale.length > 0) lines = [...lines, `${stale.length} 個 AI 填寫的地點超過 ${AI_FILLED_STALE_DAYS} 天沒有查詢`];
 
   return (
     <main className="screen now now-planning">

@@ -47,6 +47,12 @@ export interface CardItem {
   candidateRole: "primary" | "backup";
   // 資料庫中的排程日期（自動草案的項目為 null）
   scheduledDate: string | null;
+  // 決策 0012：設定檔匯入的資料（AI 填寫時附來源與查詢日期）
+  filledBy: "user" | "ai";
+  sourceUrl: string | null;
+  checkedAt: string | null;
+  mapsUrl: string | null;
+  area: string | null;
 }
 
 export interface TravelInfo {
@@ -161,7 +167,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
   const { data: rows, error } = await session
     .from("itinerary_items")
     .select(
-      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id",
+      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id, area, filled_by, source_url, checked_at, maps_url",
     )
     .eq("trip_id", tripId)
     .in("lifecycle_status", [...OPEN_STATES, ...SCHEDULED_STATES])
@@ -284,6 +290,11 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
       lifecycle: String(r.lifecycle_status),
       candidateRole: r.candidate_role === "backup" ? "backup" : "primary",
       scheduledDate: (r.scheduled_date as string | null) ?? null,
+      filledBy: r.filled_by === "ai" ? "ai" : "user",
+      sourceUrl: (r.source_url as string | null) ?? null,
+      checkedAt: (r.checked_at as string | null) ?? null,
+      mapsUrl: (r.maps_url as string | null) ?? null,
+      area: (r.area as string | null) ?? null,
       photo: photoDisplay(
         { name_zh: String(r.name_zh), name_local: (r.name_local as string | null) ?? null, address: (r.address as string | null) ?? null },
         photos,

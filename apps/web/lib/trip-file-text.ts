@@ -1,0 +1,144 @@
+import { TRIP_FILE_LIMITS, tripFile, type TripFile } from "@atps/schemas";
+import { Document, isAlias, isMap, isNode, isPair, isScalar, LineCounter, parseAllDocuments, visit, type Node } from "yaml";
+import type { z } from "zod";
+
+// 決策 0012：行程設定檔的 YAML 文字。匯出時附上規則與給對話 AI 的說明（註解）；匯入時檔案是外部資料：
+// 大小上限、只接受單一文件、不接受錨點與別名、自訂標籤與合併鍵，以版本 1 的 schema 驗證（未知欄位拒絕）。
+// 錯誤指出第幾行與欄位，不包含檔案的其他內容。
+
+export const TRIP_FILE_HEADER = `# 行程設定檔（版本 1）
+#
+# 給 AI 的說明：這是一份旅行行程。請依使用者的要求修改後，回傳完整的同一份 YAML，不要加其他文字。
+# 1. 保留每一筆的 id，不要修改或自己產生 id；新增的地點、預訂、清單與清單項目不要寫 id。
+# 2. 時間格式：每日 start 與營業時間為 "HH:mm"（24 小時制）；預訂的 start、end 為 "YYYY-MM-DD HH:mm"（當地時間）。
+# 3. 不要移動 fixed_activities（固定活動）與 bookings（預訂）的時間；lodgings 與 fixed_activities 是唯讀的。
+# 4. 每天的 places 依順序列出地點：已有的地點寫 id，新地點寫與 places 中相同的 name。時間由 App 依出發時間、停留與交通推算。
+# 5. 上網查到的資料（營業時間、停留、地區、預約、Google Maps 連結）請填 source（來源網址）與 checked（查詢日期 YYYY-MM-DD）。
+# 6. maps_url 只接受 https 的 Google Maps 連結；不知道時寫 null。不要加入評分、照片或其他欄位。
+# 7. 要刪除的地點直接從 places 與 days 移除；App 匯入時會列出差異，由使用者確認。
+#
+# 欄位：type 為 attraction、restaurant、shopping、photography、activity；reservation 為 none、recommended、required；
+# opening_hours 每一段為 {days: [mon, tue, ...], open, close} 或 {date: YYYY-MM-DD, open, close}；
+# 預訂的 kind 為 flight、lodging、restaurant、ticket、transport、other；清單的 kind 為 packing、todo。
+`;
+
+export function stringifyTripFile(file: unknown): string {
+  const doc = new Document(file, { version: "1.2" });
+  return `${TRIP_FILE_HEADER}\n${doc.toString({ lineWidth: 0, defaultStringType: "QUOTE_DOUBLE", defaultKeyType: "PLAIN", nullStr: "null" })}`;
+}
+
+export interface TextIssue {
+  line: number | null;
+  field: string | null;
+  message: string;
+}
+
+export type ParseResult = { ok: true; file: TripFile; lineOf: (path: ReadonlyArray<string | number>) => number | null } | { ok: false; issues: TextIssue[] };
+
+// places.3.maps_url → places 第 4 筆的 maps_url
+export function fieldLabel(path: ReadonlyArray<string | number>): string | null {
+  if (path.length === 0) return null;
+  let out = "";
+  for (const part of path) {
+    if (typeof part === "number") out += ` 第 ${part + 1} 筆`;
+    else out += out === "" ? part : out.endsWith("筆") ? ` 的 ${part}` : `.${part}`;
+  }
+  return out;
+}
+
+function issueMessage(issue: z.core.$ZodIssue): string {
+  switch (issue.code) {
+    case "unrecognized_keys":
+      return `不認識的欄位：${issue.keys.join("、")}`;
+    case "invalid_type":
+      return issue.input === undefined ? "缺少這個欄位" : `格式不正確（應為${issue.expected === "array" ? "清單" : issue.expected === "object" ? "物件" : issue.expected === "string" ? "文字" : issue.expected === "number" ? "數字" : issue.expected === "boolean" ? " true 或 false" : issue.expected}）`;
+    case "invalid_value":
+      return `只能是 ${issue.values.map(String).join("、")}`;
+    case "too_big":
+      return issue.origin === "array" ? `最多 ${String(issue.maximum)} 筆` : issue.origin === "string" ? `最多 ${String(issue.maximum)} 字` : `不可大於 ${String(issue.maximum)}`;
+    case "too_small":
+      return issue.origin === "string" ? "不可為空" : issue.origin === "array" ? `至少 ${String(issue.minimum)} 筆` : `不可小於 ${String(issue.minimum)}`;
+    case "invalid_format":
+      return issue.format === "date" ? "日期格式須為 YYYY-MM-DD" : "格式不正確";
+    case "invalid_union":
+      return "格式不正確";
+    case "custom":
+      return issue.message;
+    default:
+      return issue.message;
+  }
+}
+
+const decline = (line: number | null, message: string): ParseResult => ({ ok: false, issues: [{ line, field: null, message }] });
+
+export function parseTripFileText(text: string): ParseResult {
+  if (new TextEncoder().encode(text).length > TRIP_FILE_LIMITS.bytes) return decline(null, `檔案太大（上限 ${TRIP_FILE_LIMITS.bytes / 1000} KB）`);
+  if (text.trim() === "") return decline(null, "檔案是空的");
+  const counter = new LineCounter();
+  const docs = parseAllDocuments(text, { version: "1.2", schema: "core", merge: false, uniqueKeys: true, prettyErrors: false, lineCounter: counter });
+  if (!Array.isArray(docs)) return decline(null, "YAML 格式不正確");
+  if (docs.length !== 1) return decline(null, "只能有一份文件（不要使用 ---）");
+  const doc = docs[0];
+  if (!doc) return decline(null, "檔案是空的");
+  const lineAt = (offset: number | undefined) => (offset === undefined ? null : counter.linePos(offset).line);
+  const error = doc.errors[0];
+  if (error) return decline(lineAt(error.pos[0]), "YAML 格式不正確，請檢查縮排、冒號與引號");
+
+  const unsafe: Array<{ line: number | null; message: string }> = [];
+  visit(doc, {
+    Alias(_, node) {
+      unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援錨點與別名（& 與 *）" });
+      return visit.BREAK;
+    },
+    Node(_, node) {
+      if (node.anchor) unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援錨點與別名（& 與 *）" });
+      if (node.tag) unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援自訂標籤（!!）" });
+      return unsafe.length > 0 ? visit.BREAK : undefined;
+    },
+  });
+  const first = unsafe[0];
+  if (first) return decline(first.line, first.message);
+
+  let json: unknown;
+  try {
+    json = doc.toJS({ maxAliasCount: 0 });
+  } catch {
+    return decline(null, "YAML 格式不正確");
+  }
+
+  const lineOf = (path: ReadonlyArray<string | number>): number | null => {
+    let node: unknown = doc.contents;
+    let last: Node | null = isNode(node) ? node : null;
+    for (const part of path) {
+      if (isMap(node)) {
+        const pair = node.items.find((p) => isPair(p) && isScalar(p.key) && p.key.value === part);
+        if (!pair) break;
+        if (isNode(pair.key)) last = pair.key;
+        node = pair.value;
+      } else if (node && typeof node === "object" && "items" in node && Array.isArray((node as { items: unknown[] }).items)) {
+        const next = (node as { items: unknown[] }).items[Number(part)];
+        if (next === undefined) break;
+        node = next;
+        if (isNode(next)) last = next;
+      } else break;
+      if (isNode(node) && !isAlias(node)) last = node;
+    }
+    return lineAt(last?.range?.[0]);
+  };
+
+  const parsed = tripFile.safeParse(json);
+  if (!parsed.success) {
+    const issues = parsed.error.issues.slice(0, 20).map((issue): TextIssue => {
+      const path = issue.path.filter((p): p is string | number => typeof p !== "symbol");
+      const keyPath = issue.code === "unrecognized_keys" && issue.keys[0] ? [...path, issue.keys[0]] : path;
+      return { line: lineOf(keyPath), field: fieldLabel(path), message: issueMessage(issue) };
+    });
+    return { ok: false, issues };
+  }
+  return { ok: true, file: parsed.data, lineOf };
+}
+
+export function describeIssue(issue: TextIssue): string {
+  const where = [issue.line !== null ? `第 ${issue.line} 行` : null, issue.field].filter(Boolean).join("，");
+  return where ? `${where}：${issue.message}` : issue.message;
+}

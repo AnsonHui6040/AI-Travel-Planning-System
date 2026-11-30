@@ -1,0 +1,143 @@
+/* 決策 0012：行程設定檔。顏色、字級、圓角只用 globals.css 的變數；共用的版面在 shell.css */
+
+.trip-file .file-summary .row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.trip-file .file-input {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.trip-file .file-text {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.trip-file .file-text textarea {
+  flex: 1 1 auto;
+  min-height: 8rem;
+  width: 100%;
+  resize: none;
+  color: var(--text);
+}
+
+.trip-file .file-upload {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.trip-file .file-upload span {
+  flex: none;
+  white-space: nowrap;
+}
+
+.trip-file .file-upload input {
+  min-width: 0;
+  flex: 1 1 auto;
+  color: var(--text);
+}
+
+.trip-file .file-issues {
+  flex: none;
+  max-height: 9rem;
+  overflow-y: auto;
+  margin: 0;
+  padding: 0 0 0 1.1rem;
+}
+
+.trip-file button.back-link {
+  align-self: flex-start;
+  padding: 0;
+}
+
+.trip-file .split-list h2 {
+  margin: 0.5rem 0 0;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.diff-rows > li > .row {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.diff-rows input[type="checkbox"] {
+  width: 1.4rem;
+  height: 1.4rem;
+  margin: 0;
+}
+
+.diff-rows .diff-open {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 4px 0;
+  text-align: left;
+  font-weight: inherit;
+}
+
+.diff-rows .diff-open[aria-current="true"] .row-name {
+  text-decoration: underline;
+}
+
+.diff-detail {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.diff-detail h2 {
+  margin: 0;
+}
+
+.diff-fields {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  display: grid;
+  grid-template-columns: minmax(5rem, auto) minmax(0, 1fr);
+  align-content: start;
+  gap: 0.35rem 0.75rem;
+}
+
+.diff-fields .diff-field {
+  display: contents;
+}
+
+.diff-fields dt {
+  color: var(--muted);
+  font-size: var(--fs-small);
+}
+
+.diff-fields dd {
+  margin: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.diff-fields .diff-before {
+  display: block;
+  color: var(--muted);
+  text-decoration: line-through;
+}
+
+@media (min-width: 1024px) {
+  .trip-file .diff-detail-actions {
+    display: none;
+  }
+}

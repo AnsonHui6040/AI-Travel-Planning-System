@@ -1,0 +1,127 @@
+import "server-only";
+import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type StatePlace } from "@atps/core";
+import { SupabaseSensitiveFields } from "@atps/db";
+import { availabilitySlot, storedMobilityEstimate, tripBaselineData, uuid, type TripBaselineData } from "@atps/schemas";
+import { buildImportPayload } from "@atps/security";
+import { loadEditContext } from "./item-edit";
+import type { EditContext } from "./item-edit-core";
+import { createSupabaseServerClient } from "./supabase";
+
+// 決策 0012：設定檔的目前狀態。以使用者本人的 session（RLS）讀取；預訂不讀取預約碼。
+// 匯出的是整個行程中可以排入的地點（已核實、部分核實或使用者確認的 Primary）；未核實的 AI 研究候選不在檔案中，匯入時也不受影響。
+// 檔案會交給使用者的對話 AI：自由文字以 buildImportPayload 的規則移除全名、電話、電子郵件（S-07）。
+// 差異以同一份處理過的狀態比較，因此未修改的檔案再匯入時沒有差異，也不會把移除標記寫回。
+
+const PLACE_STATES = ["candidate", "pending_verification", "verified", "approved", "locked", "change_proposed", "modified"];
+const USABLE = ["verified", "partially_verified", "user_confirmed"];
+
+export interface TripFileContext {
+  state: FileState;
+  edit: EditContext;
+  shortTripId: string;
+  role: "owner" | "companion" | "viewer";
+}
+
+export async function loadTripFileContext(tripId: string): Promise<TripFileContext | null> {
+  if (!uuid.safeParse(tripId).success) return null;
+  const session = await createSupabaseServerClient();
+  const { data: auth } = await session.auth.getUser();
+  if (!auth.user) return null;
+  const [{ data: trip }, { data: member }, { data: stored }] = await Promise.all([
+    session.from("trips").select("id, name, destination, timezone, status").eq("id", tripId).maybeSingle(),
+    session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", auth.user.id).maybeSingle(),
+    session.from("trip_baselines").select("data, confirmed_at").eq("trip_id", tripId).eq("version", 1).maybeSingle(),
+  ]);
+  if (!trip || !member) return null;
+  const parsedBaseline = stored?.confirmed_at ? tripBaselineData.safeParse(stored.data) : null;
+  if (!parsedBaseline?.success) return null;
+  const edit = await loadEditContext(tripId);
+  if (!edit) return null;
+
+  const [{ data: rows }, { data: bookingRows }, { data: listRows }, { data: listItemRows }, { data: legRows }, { data: segmentRows }, sensitive] = await Promise.all([
+    session
+      .from("itinerary_items")
+      .select("id, name_zh, type, maps_url, place_id, suggested_stay_minutes, availability, area, reservation_requirement, note, source_url, checked_at, filled_by, created_at")
+      .eq("trip_id", tripId)
+      .in("lifecycle_status", PLACE_STATES)
+      .in("verification_status", USABLE)
+      .eq("candidate_role", "primary")
+      .order("created_at")
+      .limit(300),
+    session.from("bookings").select("id, kind, title, starts_at, ends_at, timezone, location, note, item_id").eq("trip_id", tripId).order("starts_at").limit(300),
+    session.from("checklists").select("id, kind, title, created_at").eq("trip_id", tripId).order("created_at").limit(30),
+    session.from("checklist_items").select("id, list_id, text, checked, created_at").eq("trip_id", tripId).order("created_at").limit(2000),
+    session.from("travel_legs").select("from_item_id, to_item_id, minutes").eq("trip_id", tripId).limit(500),
+    session.from("mobility_segments").select("from_item_id, to_item_id, estimates").eq("trip_id", tripId).limit(500),
+    new SupabaseSensitiveFields(session).listForTrip(tripId).catch(() => []),
+  ]);
+
+  const known = sensitive.map((s) => s.value);
+  const scrub = (text: string) => buildImportPayload(text, { knownValues: known }).text || text;
+  const scrubOrNull = (text: unknown) => (typeof text === "string" && text !== "" ? scrub(text) : null);
+
+  const places: StatePlace[] = (rows ?? []).map((r) => {
+    const availability = availabilitySlot.array().safeParse(r.availability);
+    return {
+      id: String(r.id),
+      name: scrub(String(r.name_zh)).slice(0, 80),
+      type: r.type as StatePlace["type"],
+      mapsUrl: (r.maps_url as string | null) ?? null,
+      placeId: (r.place_id as string | null) ?? null,
+      stayMinutes: Number(r.suggested_stay_minutes),
+      availability: availability.success ? availability.data : [],
+      area: scrubOrNull(r.area),
+      reservation: r.reservation_requirement as StatePlace["reservation"],
+      note: scrubOrNull(r.note),
+      sourceUrl: (r.source_url as string | null) ?? null,
+      checkedAt: (r.checked_at as string | null) ?? null,
+      filledBy: r.filled_by === "ai" ? "ai" : "user",
+    };
+  });
+  const exported = new Set(places.map((p) => p.id));
+
+  const legs = new Map<string, number>();
+  for (const l of legRows ?? []) legs.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, legGapMinutes({ source: "user", minutes: Number(l.minutes) }));
+  for (const s of segmentRows ?? []) {
+    const estimates = storedMobilityEstimate.array().safeParse(s.estimates);
+    const best = estimates.success ? estimates.data[0] : undefined;
+    const key = `${String(s.from_item_id)}>${String(s.to_item_id)}`;
+    if (best && !legs.has(key)) legs.set(key, best.total_minutes);
+  }
+
+  const baseline: TripBaselineData = parsedBaseline.data;
+  const state: FileState = {
+    trip: {
+      id: String(trip.id),
+      name: scrub(String(trip.name)).slice(0, 120),
+      destination: scrubOrNull(trip.destination)?.slice(0, 120) ?? null,
+      timezone: String(trip.timezone),
+      status: edit.tripStatus,
+    },
+    baseline,
+    places,
+    days: edit.days.map((d) => ({ date: d.date, status: d.status, placements: d.placements.filter((p) => exported.has(p.itemId)) })),
+    bookings: (bookingRows ?? []).map((b) => ({
+      id: String(b.id),
+      kind: b.kind as FileState["bookings"][number]["kind"],
+      title: scrub(String(b.title)).slice(0, 80),
+      starts_at: String(b.starts_at),
+      ends_at: b.ends_at ? String(b.ends_at) : null,
+      timezone: String(b.timezone),
+      location: scrubOrNull(b.location)?.slice(0, 200) ?? null,
+      note: scrubOrNull(b.note)?.slice(0, 500) ?? null,
+      item_id: b.item_id ? String(b.item_id) : null,
+    })),
+    checklists: (listRows ?? []).map((c) => ({
+      id: String(c.id),
+      kind: c.kind === "packing" ? "packing" : "todo",
+      title: scrub(String(c.title)).slice(0, 40),
+      items: (listItemRows ?? [])
+        .filter((i) => String(i.list_id) === String(c.id))
+        .map((i) => ({ id: String(i.id), text: scrub(String(i.text)).slice(0, 120), checked: i.checked === true })),
+    })),
+    gap: (from, to) => legs.get(`${from}>${to}`) ?? legs.get(`${to}>${from}`) ?? DEFAULT_TRAVEL_MINUTES,
+  };
+  const role = member.role === "owner" ? "owner" : member.role === "companion" ? "companion" : "viewer";
+  return { state, edit, shortTripId: String(trip.id).replace(/-/g, "").slice(0, 8), role };
+}
