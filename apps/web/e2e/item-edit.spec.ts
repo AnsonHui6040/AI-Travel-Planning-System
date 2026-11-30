@@ -77,7 +77,10 @@ test("規劃中：手動新增並排入某天，畫面標示使用者確認；�
   const tripId = await planningTrip(owner.userId, "大阪兩日");
 
   await page.goto(`/trips/${tripId}/days?date=2026-12-01`);
+  // 決策 0012 B：「新增地點」先到快速加入，逐欄填寫在「填寫表單」
   await page.getByRole("link", { name: "新增地點" }).click();
+  await page.getByRole("link", { name: "填寫表單" }).click();
+  await expect(page).toHaveURL(/\/items\/new$/);
   await expect(page.getByRole("heading", { name: "新增地點" })).toBeVisible();
   await expect(page.getByRole("search")).toHaveCount(0);
   await expect(page.getByRole("searchbox")).toHaveCount(0);

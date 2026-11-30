@@ -347,3 +347,30 @@
 .item-facts dd.risk {
   color: var(--accent);
 }
+
+/* 決策 0012 B：出發時間與依地區排序（一行，窄螢幕換行） */
+.days .day-arrange {
+  flex: none;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0.25rem;
+}
+
+.days .day-arrange label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.days .day-arrange input[type="time"] {
+  width: 7rem;
+  color: var(--text);
+}
+
+.days .day-arrange button {
+  flex: 1 1 auto;
+}

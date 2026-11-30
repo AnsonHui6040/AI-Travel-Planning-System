@@ -256,6 +256,42 @@ function Panel({ theme, title }: { theme: "light" | "dark"; title: string }) {
         </li>
       </ul>
 
+      <h3>設定檔的差異列</h3>
+      <p className="muted">勾選要套用的項目；刪除預設不勾選；有來源或查詢日期的地點標示 AI 填寫</p>
+      <ul className="sg-list">
+        <li>
+          <div className="sg-row">
+            <label className="sg-check">
+              <input type="checkbox" defaultChecked aria-label={`${title}新增 一蘭拉麵`} />
+              <strong>一蘭拉麵</strong>
+            </label>
+            <span className="muted">
+              <span className="tag">AI 填寫</span> 新增
+            </span>
+          </div>
+        </li>
+        <li>
+          <div className="sg-row">
+            <label className="sg-check">
+              <input type="checkbox" aria-label={`${title}刪除 上野公園`} />
+              <strong>上野公園</strong>
+            </label>
+            <span className="sg-accent-text">刪除</span>
+          </div>
+        </li>
+      </ul>
+
+      <h3>出發時間</h3>
+      <div className="sg-row">
+        <label className="sg-check">
+          出發
+          <input type="time" defaultValue="09:00" aria-label={`${title}出發`} />
+        </label>
+        <button className="secondary" type="button">
+          重排時間
+        </button>
+      </div>
+
       <h3>文字</h3>
       <p className="sg-h1">當日行程</p>
       <p className="sg-h2">Morning Check</p>

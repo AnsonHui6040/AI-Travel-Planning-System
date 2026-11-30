@@ -78,7 +78,7 @@ function locate(ctx: EditContext, itemId: string): { date: string; placement: Pl
 }
 
 // 第一次手動排程時寫入畫面上的自動草案，之後以資料庫中的排程為準
-const draftSlots = (ctx: EditContext): Slot[] =>
+export const draftSlots = (ctx: EditContext): Slot[] =>
   ctx.manualSchedule
     ? []
     : ctx.days.filter((d) => d.status === "draft").flatMap((d) => d.placements.map((p) => ({ itemId: p.itemId, date: d.date, start: p.start, end: p.end })));
