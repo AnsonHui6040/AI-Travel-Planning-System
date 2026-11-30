@@ -1,6 +1,7 @@
 import { z } from "zod";
-import { LIMITS, hhmm, isoDate, text, uuid } from "./common";
-import { itemType } from "./enums";
+import { LIMITS, availabilitySlot, hhmm, httpsUrl, isoDate, text, uuid } from "./common";
+import { itemFilledBy, itemType, reservationRequirement } from "./enums";
+import { googleMapsUrl } from "./maps-url";
 
 // S-01：AI 與成員只能提出符合此 schema 的變更。正式資料只由 applyChange 依此內容寫入。
 
@@ -49,6 +50,15 @@ export const userItemFields = z.strictObject({
   suggested_stay_minutes: z.int().min(LIMITS.stayMinutes.min).max(LIMITS.stayMinutes.max),
   note: text(LIMITS.itemNote).nullable(),
   place_id: z.string().regex(/^[A-Za-z0-9_-]{10,300}$/, "place_id 格式不正確").nullable(),
+  // 決策 0012：設定檔匯入的資料（地區、營業時間、預約需求、使用者提供的 Google Maps 連結、來源與查詢日期、由誰填寫）。
+  // 省略時不變（新增時為空值或預設）；Google Maps 只保存使用者提供的連結與 place_id（D28）
+  area: text(LIMITS.area).nullable().optional(),
+  availability: z.array(availabilitySlot).max(50).optional(),
+  reservation_requirement: reservationRequirement.optional(),
+  maps_url: googleMapsUrl.nullable().optional(),
+  source_url: httpsUrl.nullable().optional(),
+  checked_at: isoDate.nullable().optional(),
+  filled_by: itemFilledBy.optional(),
 });
 export type UserItemFields = z.infer<typeof userItemFields>;
 

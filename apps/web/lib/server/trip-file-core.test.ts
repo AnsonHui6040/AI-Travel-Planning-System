@@ -1,0 +1,190 @@
+import { exportTripFile, type FileState } from "@atps/core";
+import { describe, expect, it, vi } from "vitest";
+import { stringifyTripFile } from "../trip-file-text";
+import type { EditContext } from "./item-edit-core";
+import { confirmTripFile, previewTripFile, TripFileStoreError, type ApplyArgs, type TripFileDeps, type TripFileLoaded } from "./trip-file-core";
+
+// 決策 0012：設定檔匯入的 Server Action 邏輯。伺服器重新解析與計算、只套用勾選的項目；
+// 鎖定前直接寫入，鎖定後 Owner 直接套用、Companion 成為提案；預約碼省略表示不變
+
+const TRIP = "aaaaaaaa-0000-4000-8000-000000000000";
+const A = "a1000000-0000-4000-8000-000000000001";
+const B = "b2000000-0000-4000-8000-000000000002";
+const BK = "d4000000-0000-4000-8000-000000000004";
+
+function loaded(status: "planning" | "locked", role: "owner" | "companion" | "viewer" = "owner"): TripFileLoaded {
+  const dayStatus = status === "locked" ? "approved" : "draft";
+  const state: FileState = {
+    trip: { id: TRIP, name: "東京", destination: null, timezone: "Asia/Tokyo", status },
+    baseline: {
+      start_date: "2026-12-10",
+      end_date: "2026-12-10",
+      timezone: "Asia/Tokyo",
+      flights: [],
+      lodgings: [],
+      companions: 1,
+      stamina_note: null,
+      budget: null,
+      fixed_activities: [],
+      paid_items: [],
+      must_visit: [],
+      excluded: [],
+      transport_preferences: [],
+      photography_needs: null,
+    },
+    places: [A, B].map((id, k) => ({
+      id,
+      name: k === 0 ? "淺草寺" : "晴空塔",
+      type: "attraction" as const,
+      mapsUrl: null,
+      placeId: null,
+      stayMinutes: 60,
+      availability: [],
+      area: null,
+      reservation: "none" as const,
+      note: null,
+      sourceUrl: null,
+      checkedAt: null,
+      filledBy: "user" as const,
+    })),
+    days: [{ date: "2026-12-10", status: dayStatus, placements: [{ itemId: A, start: "09:00", end: "10:00" }] }],
+    bookings: [{ id: BK, kind: "restaurant", title: "壽司", starts_at: "2026-12-10T10:00:00.000Z", ends_at: null, timezone: "Asia/Tokyo", location: null, note: null, item_id: null }],
+    checklists: [],
+    gap: () => 30,
+  };
+  const edit: EditContext = {
+    tripStatus: status,
+    baseVersion: 7,
+    canEdit: role !== "viewer",
+    role: role === "viewer" ? null : role,
+    manualSchedule: false,
+    dates: ["2026-12-10"],
+    days: [{ date: "2026-12-10", status: dayStatus, placements: [{ itemId: A, start: "09:00", end: "10:00" }] }],
+    items: [
+      { id: A, name_zh: "淺草寺", scheduled_date: status === "locked" ? "2026-12-10" : null, suggested_stay_minutes: 60 },
+      { id: B, name_zh: "晴空塔", scheduled_date: null, suggested_stay_minutes: 60 },
+    ],
+  };
+  return { state, edit, role, codes: new Map([[BK, "OLD-CODE"]]) };
+}
+
+function deps(l: TripFileLoaded, apply = vi.fn(async (_t: string, _a: ApplyArgs) => {})): TripFileDeps & { apply: typeof apply } {
+  let count = 0;
+  return {
+    getUser: async () => ({ id: "u" }),
+    checkRateLimit: async () => true,
+    load: async () => l,
+    apply,
+    warnings: async () => [],
+    newId: () => `00000000-0000-4000-8000-${String((count += 1)).padStart(12, "0")}`,
+    today: () => "2026-12-02",
+    logError: vi.fn(),
+  };
+}
+
+const fileText = (l: TripFileLoaded, edit: (text: string) => string = (t) => t) => edit(stringifyTripFile(exportTripFile(l.state)));
+
+describe("預覽", () => {
+  it("未修改的檔案：沒有差異", async () => {
+    const l = loaded("planning");
+    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({ state: "ok", entries: [], baseVersion: 7, mode: "none" });
+  });
+
+  it("格式錯誤：只回傳行號與欄位的說明，不寫入", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, (t) => t.replace("places:", "places:\n  - name: \"新店\"\n    type: \"restaurant\"\n    maps_url: \"http://maps.google.com/?q=a\""));
+    const r = await previewTripFile(d, { tripId: TRIP, text });
+    expect(r.state).toBe("invalid");
+    expect(r.state === "invalid" && r.issues[0]).toMatch(/^第 \d+ 行，places 第 1 筆 的 maps_url：連結只接受 https 的 Google Maps 網址/);
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+
+  it("Viewer 不能匯入", async () => {
+    const l = loaded("planning", "viewer");
+    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({ state: "error", message: "只有 Owner 與 Companion 可以匯入" });
+  });
+});
+
+describe("確認", () => {
+  const addNote = (t: string) => {
+    const at = t.indexOf('name: "晴空塔"');
+    return t.slice(0, at) + t.slice(at).replace("note: null", 'note: "傍晚去"');
+  };
+
+  it("鎖定前：直接寫入（一個批次），帶上畫面上的自動草案", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, addNote);
+    const preview = await previewTripFile(d, { tripId: TRIP, text });
+    expect(preview).toMatchObject({ state: "ok", mode: "direct", entries: [{ key: "place:b2000000", action: "change" }] });
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:b2000000"] });
+    expect(r).toEqual({ ok: true, mode: "direct", message: "已套用 1 項", warnings: [] });
+    const args = d.apply.mock.calls[0]?.[1];
+    expect(args).toMatchObject({ mode: "direct", baseVersion: 7, change: { operations: [{ op: "update_item", itemId: B, fields: { note: "傍晚去" } }] } });
+    expect(args?.draft).toEqual([{ itemId: A, date: "2026-12-10", start: "09:00", end: "10:00" }]);
+  });
+
+  it("鎖定後：Owner 直接套用（一筆 Change Log）、Companion 成為提案", async () => {
+    const owner = loaded("locked", "owner");
+    const d1 = deps(owner);
+    const text = fileText(owner, addNote);
+    expect(await confirmTripFile(d1, { tripId: TRIP, text, baseVersion: 7, selected: ["place:b2000000"] })).toMatchObject({ ok: true, mode: "applied" });
+    expect(d1.apply.mock.calls[0]?.[1].change).toMatchObject({ summary: "匯入設定檔", operations: [{ op: "update_item" }] });
+    const companion = loaded("locked", "companion");
+    const d2 = deps(companion);
+    expect(await confirmTripFile(d2, { tripId: TRIP, text, baseVersion: 7, selected: ["place:b2000000"] })).toMatchObject({ ok: true, mode: "proposal", message: "已送出提案（1 項），批准後生效" });
+  });
+
+  it("只套用勾選的項目；沒有勾選時不寫入", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, addNote);
+    expect(await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: [] })).toEqual({ ok: false, message: "沒有勾選要套用的項目" });
+    expect(await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:unknown"] })).toEqual({ ok: false, message: "沒有勾選要套用的項目" });
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+
+  it("行程版本已變更：不寫入", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    expect(await confirmTripFile(d, { tripId: TRIP, text: fileText(l, addNote), baseVersion: 6, selected: ["place:b2000000"] })).toEqual({ ok: false, message: "行程剛被修改，請重新匯入檔案" });
+    const failing = deps(l, vi.fn(async () => { throw new TripFileStoreError("stale"); }));
+    expect(await confirmTripFile(failing, { tripId: TRIP, text: fileText(l, addNote), baseVersion: 7, selected: ["place:b2000000"] })).toEqual({ ok: false, message: "行程剛被修改，請重新匯入檔案" });
+  });
+
+  it("Companion 不能修改行程設定（差異中為不能套用，送出時忽略）", async () => {
+    const l = loaded("planning", "companion");
+    const d = deps(l);
+    const text = fileText(l, (t) => t.replace('name: "東京"', 'name: "東京冬天"'));
+    const preview = await previewTripFile(d, { tripId: TRIP, text });
+    expect(preview.state === "ok" && preview.entries[0]).toMatchObject({ key: "trip", disabled: "只有 Owner 可以修改行程設定" });
+    expect(await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["trip"] })).toEqual({ ok: false, message: "沒有勾選要套用的項目" });
+  });
+
+  it("預約碼：省略表示不變；檔案中寫了不同的值才更新，差異只顯示「已更新」", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const unchanged = await previewTripFile(d, { tripId: TRIP, text: fileText(l) });
+    expect(unchanged.state === "ok" && unchanged.entries).toEqual([]);
+    const text = fileText(l, (t) => t.replace('title: "壽司"', 'title: "壽司"\n    confirmation_code: "NEW-1"'));
+    const preview = await previewTripFile(d, { tripId: TRIP, text });
+    expect(preview.state === "ok" && preview.entries).toEqual([
+      expect.objectContaining({ key: "booking:d4000000", fields: [{ field: "confirmation", before: "已填寫", after: "已更新" }] }),
+    ]);
+    expect(JSON.stringify(preview)).not.toContain("NEW-1");
+    await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["booking:d4000000"] });
+    expect(d.apply.mock.calls[0]?.[1]).toMatchObject({ mode: "none", bookings: { update: [{ id: BK, data: { confirmation_code: "NEW-1" } }] } });
+  });
+
+  it("新預訂含預約碼時一併寫入", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, (t) => t.replace("bookings:", 'bookings:\n  - kind: "ticket"\n    title: "門票"\n    start: "2026-12-10 15:00"\n    confirmation_code: "T-9"'));
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["booking:new:0"] });
+    expect(r.ok).toBe(true);
+    expect(d.apply.mock.calls[0]?.[1].bookings.insert).toEqual([
+      expect.objectContaining({ kind: "ticket", title: "門票", starts_at: "2026-12-10T06:00:00.000Z", timezone: "Asia/Tokyo", confirmation_code: "T-9" }),
+    ]);
+  });
+});

@@ -1,7 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { AI_FILLED_STALE_DAYS, staleAiFilled } from "@atps/core";
 import { AdjustTime } from "../../../../../components/adjust-time";
 import { ItemDeparture } from "../../../../../components/item-departure";
+import { SafeLink } from "../../../../../components/safe-markdown";
 import { loadDayDraft } from "../../../../../lib/server/day-draft";
 import { loadToday } from "../../../../../lib/server/today";
 import { DAY_STATUS_LABELS, DayList, pickDay } from "../../days/day-list";
@@ -53,6 +55,8 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
   const directions = live?.state === "ok" ? live.directions[itemId] : undefined;
   const photo = item.photo.kind === "photos" ? item.photo.photos[0] : undefined;
   const back = `/trips/${tripId}/days${day ? `?date=${day.date}` : ""}`;
+  // 決策 0012：AI 填寫的資料超過門檻天數時提醒（查詢日期以 UTC 的今天比較）
+  const stale = staleAiFilled([item], new Date().toISOString().slice(0, 10)).length > 0;
 
   return (
     <main className="screen wide days item-page">
@@ -75,6 +79,7 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
           <p className="tags">
             <span className="tag">{STATUS_LABELS[item.verificationStatus] ?? item.verificationStatus}</span>
             {item.origin === "user" ? <span className="tag">使用者新增</span> : null}
+            {item.filledBy === "ai" ? <span className={stale ? "tag risk" : "tag"}>AI 填寫</span> : null}
             {item.atRisk ? <span className="tag risk">At Risk</span> : null}
             {day && entry ? <span className="tag">{DAY_STATUS_LABELS[day.status]}</span> : packEntry ? null : <span className="tag">尚未排入</span>}
           </p>
@@ -91,10 +96,41 @@ export default async function ItemPage({ params, searchParams }: { params: Promi
               <dt>停留</dt>
               <dd>{item.stayMinutes} 分鐘</dd>
             </div>
+            {item.area ? (
+              <div>
+                <dt>地區</dt>
+                <dd>{item.area}</dd>
+              </div>
+            ) : null}
             {item.note ? (
               <div>
                 <dt>備註</dt>
                 <dd>{item.note}</dd>
+              </div>
+            ) : null}
+            {item.filledBy === "ai" ? (
+              <div>
+                <dt>查詢日期</dt>
+                <dd className={stale ? "risk" : undefined}>
+                  {item.checkedAt ?? "沒有"}
+                  {stale ? `（超過 ${AI_FILLED_STALE_DAYS} 天）` : ""}
+                </dd>
+              </div>
+            ) : null}
+            {item.sourceUrl ? (
+              <div>
+                <dt>來源</dt>
+                <dd>
+                  <SafeLink href={item.sourceUrl}>{new URL(item.sourceUrl).hostname}</SafeLink>
+                </dd>
+              </div>
+            ) : null}
+            {item.mapsUrl ? (
+              <div>
+                <dt>店家連結</dt>
+                <dd>
+                  <SafeLink href={item.mapsUrl}>Google Maps</SafeLink>
+                </dd>
               </div>
             ) : null}
             {entry || packEntry ? (

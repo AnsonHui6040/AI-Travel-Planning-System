@@ -453,7 +453,9 @@ export async function createUserAsAdmin(): Promise<{ userId: string; email: stri
 export async function listItemsAsAdmin(tripId: string): Promise<Array<Record<string, unknown>>> {
   const result = await adminClient()
     .from("itinerary_items")
-    .select("id, name_zh, place_id, address, origin, verification_status, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, suggested_stay_minutes, note")
+    .select(
+      "id, name_zh, place_id, address, origin, verification_status, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, suggested_stay_minutes, note, area, maps_url, source_url, checked_at, filled_by",
+    )
     .eq("trip_id", tripId)
     .order("created_at");
   if (result.error) throw new Error("讀取測試項目失敗");

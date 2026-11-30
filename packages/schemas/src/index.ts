@@ -10,3 +10,5 @@ export * from "./expenses";
 export * from "./bookings";
 export * from "./travel-legs";
 export * from "./import";
+export * from "./maps-url";
+export * from "./trip-file";

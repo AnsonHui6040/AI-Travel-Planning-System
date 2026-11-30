@@ -88,6 +88,10 @@ const item = {
   origin: "ai",
   added_by: null,
   note: null,
+  maps_url: null,
+  filled_by: "user",
+  source_url: null,
+  checked_at: null,
   created_at: "2026-11-23T10:00:00+00:00",
 };
 

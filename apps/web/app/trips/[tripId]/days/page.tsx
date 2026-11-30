@@ -86,6 +86,11 @@ export default async function DaysPage({ params, searchParams }: { params: Promi
             <Link className="days-bookings" href={`/trips/${tripId}/import`}>
               匯入
             </Link>
+            {view.canEdit ? (
+              <Link className="days-bookings" href={`/trips/${tripId}/file`}>
+                設定檔
+              </Link>
+            ) : null}
           </span>
         </div>
       </header>

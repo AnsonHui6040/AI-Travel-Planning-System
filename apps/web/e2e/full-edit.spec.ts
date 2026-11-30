@@ -243,7 +243,7 @@ test("整天交換與行程設定：Owner 交換兩天、延長與縮短日期�
   expect((await listItemsAsAdmin(tripId)).map((i) => i.scheduled_date)).toEqual(["2026-12-02", "2026-12-02", "2026-12-02"]);
 
   await page.goto(`/trips/${tripId}/days`);
-  await page.getByRole("link", { name: "設定" }).click();
+  await page.getByRole("link", { name: "設定", exact: true }).click();
   await expect(page.getByRole("heading", { name: "行程設定" })).toBeVisible();
   await expectNoScroll(page, "行程設定");
   await expectNoOverlap(page, "行程設定");
