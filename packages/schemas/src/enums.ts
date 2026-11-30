@@ -11,6 +11,8 @@ export const candidateRole = z.enum(["primary", "backup"]);
 export const verificationStatus = z.enum(["verified", "partially_verified", "unverified", "conflict", "user_confirmed"]);
 // 決策 0010：項目來源。ai 為 AI 研究，user 為成員自行新增
 export const itemOrigin = z.enum(["ai", "user"]);
+// 決策 0012：資料由誰填寫。ai 為設定檔中有來源或查詢日期的紀錄（使用者交給自己的對話 AI 查詢後匯入）
+export const itemFilledBy = z.enum(["user", "ai"]);
 export const sourceGrade = z.enum([
   "facility_official",
   "official_transport_tourism",

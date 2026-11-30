@@ -61,3 +61,13 @@ export const money = z.strictObject({ amount: moneyAmount, currency: currencyCod
 export const score = z.int().min(LIMITS.score.min).max(LIMITS.score.max);
 
 export const text = (max: number) => z.string().min(1).max(max);
+
+// T30：營業時段（weekday 0 為星期日）。決策 0012 起成員匯入的設定檔也寫入同一個欄位
+export const availabilitySlot = z
+  .strictObject({
+    date: isoDate.optional(),
+    weekday: z.int().min(0).max(6).optional(),
+    start: hhmm,
+    end: hhmm,
+  })
+  .refine((slot) => slot.start < slot.end, "結束時間須晚於開始時間");

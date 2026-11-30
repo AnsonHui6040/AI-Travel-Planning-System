@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   LIMITS,
+  availabilitySlot,
   currencyCode,
   hhmm,
   httpsUrl,
@@ -58,15 +59,6 @@ export const resolvedFact = z.strictObject({
   value: nullable(text(200)),
   grade: nullable(E.sourceGrade),
 });
-
-export const availabilitySlot = z
-  .strictObject({
-    date: isoDate.optional(),
-    weekday: int(0, 6).optional(),
-    start: hhmm,
-    end: hhmm,
-  })
-  .refine((slot) => slot.start < slot.end, "結束時間須晚於開始時間");
 
 export const profileRow = z.strictObject({
   id: uuid,
@@ -215,6 +207,11 @@ export const itineraryItemRow = z.strictObject({
   origin: E.itemOrigin,
   added_by: nullable(uuid),
   note: nullable(text(LIMITS.itemNote)),
+  // 決策 0012：設定檔匯入。使用者提供的 Google Maps 連結（D28：不經 Google API 取得內容）、由誰填寫、來源與查詢日期
+  maps_url: nullable(text(LIMITS.urlLength)),
+  filled_by: E.itemFilledBy,
+  source_url: nullable(httpsUrl),
+  checked_at: nullable(isoDate),
 });
 
 export const dayRow = z.strictObject({

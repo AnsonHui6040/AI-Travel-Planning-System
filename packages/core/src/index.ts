@@ -34,3 +34,4 @@ export * from "./post-trip";
 export * from "./expenses";
 export * from "./bookings";
 export * from "./import";
+export * from "./trip-file";
