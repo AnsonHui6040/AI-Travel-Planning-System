@@ -69,14 +69,14 @@ function loaded(status: "planning" | "locked", role: "owner" | "companion" | "vi
 }
 
 function deps(l: TripFileLoaded, apply = vi.fn(async (_t: string, _a: ApplyArgs) => {})): TripFileDeps & { apply: typeof apply } {
-  let n = 0;
+  let count = 0;
   return {
     getUser: async () => ({ id: "u" }),
     checkRateLimit: async () => true,
     load: async () => l,
     apply,
     warnings: async () => [],
-    newId: () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}`,
+    newId: () => `00000000-0000-4000-8000-${String((count += 1)).padStart(12, "0")}`,
     today: () => "2026-12-02",
     logError: vi.fn(),
   };

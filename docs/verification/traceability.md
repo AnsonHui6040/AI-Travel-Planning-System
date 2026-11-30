@@ -157,3 +157,14 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 行程設定（只限 Owner、日期同步基線、移除日期先確認、鎖定後新增已批准的空白日） | EDIT-full | pgTAP；`trip-edit-core.test.ts`（`checkBaseline` 新矛盾不送出）；`full-edit.test.ts`（`tripDateChange`）；E2E | 已驗收 |
 | 390px 版面（日期與時間輸入欄、移動按鈕、移回候選清單背景） | EDIT-full | E2E `full-edit.spec.ts` 的不超出畫面與不重疊檢查（390、1280） | 已驗收 |
 | 真機：iPhone 上拖曳、時間輸入與版面 | EDIT-full | `docs/verification/EDIT-full.md` EDIT-R1–R3 | TBD |
+
+## 決策 0012 A 行程設定檔往返
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 匯出整個行程（固定 id、規則與給 AI 的說明、不含預約碼與個資） | 0012-A | `packages/core/src/trip-file.test.ts`；`apps/web/lib/trip-file-text.test.ts`；E2E `apps/web/e2e/trip-file.spec.ts` | 已驗收 |
+| 匯入驗證（版本 1 schema、未知欄位、大小、YAML 錨點與標籤、Google Maps 網域、行號錯誤、文字只當資料） | 0012-A | `packages/schemas/src/trip-file.test.ts`；`trip-file-text.test.ts`；`apps/web/lib/server/trip-file-core.test.ts`；E2E | 已驗收 |
+| 差異（新增、修改、刪除，可取消、刪除明確勾選；未修改的檔案差異為空） | 0012-A | `trip-file.test.ts`；`trip-file-core.test.ts`；E2E | 已驗收 |
+| 套用一個交易（既有寫入路徑；Owner 直接套用、Companion 提案；版本已變更不套用） | 0012-A | pgTAP `supabase/tests/31_trip_file.test.sql`；`trip-file-core.test.ts`；E2E | 已驗收 |
+| AI 填寫標示（filled_by、source_url、checked_at；D28 只存連結與 place_id）與 14 天提醒 | 0012-A | pgTAP；`trip-file.test.ts`（`staleAiFilled`）；E2E 項目頁標籤 | 已驗收 |
+| 真機：交給對話 AI 修改後匯入、檔案選擇器 | 0012-A | `docs/verification/0012-A.md` A-R1、A-R2 | TBD |

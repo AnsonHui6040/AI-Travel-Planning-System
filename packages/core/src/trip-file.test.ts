@@ -99,8 +99,8 @@ const edit = (s: FileState, change: (f: TripFileData) => void): TripFileData => 
   return f;
 };
 const ids = (() => {
-  let n = 0;
-  return () => id((n += 1));
+  let count = 0;
+  return () => id((count += 1));
 })();
 const plan = (s: FileState, f: TripFileData, selected: ReadonlySet<string> | "all" = "all") => {
   const r = planTripFileApply(s, f, { selected, today, newId: ids });

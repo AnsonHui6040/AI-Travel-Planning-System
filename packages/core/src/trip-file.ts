@@ -849,7 +849,7 @@ export function planTripFileApply(
 export function diffTripFile(state: FileState, file: TripFileData, ctx: { today: string; role: "owner" | "companion" }): DiffResult {
   const resolved = resolve(state, file, ctx);
   if (!resolved.ok) return resolved;
-  const planned = planTripFileApply(state, file, { selected: "all", today: ctx.today, newId: (() => { let n = 0; return () => `00000000-0000-4000-8000-${String((n += 1)).padStart(12, "0")}`; })() });
+  const planned = planTripFileApply(state, file, { selected: "all", today: ctx.today, newId: (() => { let count = 0; return () => `00000000-0000-4000-8000-${String((count += 1)).padStart(12, "0")}`; })() });
   if (!planned.ok) return planned;
   const r = resolved.r;
   const entries: DiffEntry[] = [];
