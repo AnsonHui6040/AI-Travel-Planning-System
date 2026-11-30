@@ -296,3 +296,10 @@
 .sg-rule.sg-c-line {
   border-color: var(--line);
 }
+
+/* 決策 0012：差異列與出發時間 */
+.sg-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}

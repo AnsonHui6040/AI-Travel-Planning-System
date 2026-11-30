@@ -168,3 +168,13 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 套用一個交易（既有寫入路徑；Owner 直接套用、Companion 提案；版本已變更不套用） | 0012-A | pgTAP `supabase/tests/31_trip_file.test.sql`；`trip-file-core.test.ts`；E2E | 已驗收 |
 | AI 填寫標示（filled_by、source_url、checked_at；D28 只存連結與 place_id）與 14 天提醒 | 0012-A | pgTAP；`trip-file.test.ts`（`staleAiFilled`）；E2E 項目頁標籤 | 已驗收 |
 | 真機：交給對話 AI 修改後匯入、檔案選擇器 | 0012-A | `docs/verification/0012-A.md` A-R1、A-R2 | TBD |
+
+## 決策 0012 B App 內的編輯順序
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 快速加入（一行一個 Google Maps 連結或名稱；D28；filled_by user；錯誤指出行號） | 0012-B | `packages/core/src/arrange.test.ts`；`apps/web/lib/server/quick-add-core.test.ts`；E2E `apps/web/e2e/ai-first-order.spec.ts` | 已驗收 |
+| 交給 AI 補資料（設定檔；有 key 時 App 內的匯入） | 0012-B | E2E | 已驗收 |
+| 出發時間重排（停留＋交通＋withBuffer、固定活動與預訂不移動、checkDay 只提示；Owner 套用、Companion 提案） | 0012-B | `apps/web/lib/server/arrange-core.test.ts`；`trip-file.test.ts`（`dayPlacements`）；E2E | 已驗收 |
+| 依地區排序（地區文字或 T27 分區，不呼叫 Google） | 0012-B | `arrange.test.ts`；`arrange-core.test.ts`；E2E | 已驗收 |
+| 真機：分享 Google Maps 連結、時間選擇器 | 0012-B | `docs/verification/0012-B.md` AF-R1、AF-R2 | TBD |

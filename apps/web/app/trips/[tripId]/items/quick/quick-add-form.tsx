@@ -19,7 +19,7 @@ export function QuickAddForm({ tripId, tripName, aiKey }: { tripId: string; trip
         </header>
         <div className="screen-body">
           <p role="status">{state.message}</p>
-          <ul aria-label="加入的地點" className="rows">
+          <ul aria-label="加入的地點" className="rows file-summary">
             {state.added.map((name) => (
               <li key={name}>
                 <div className="row">
