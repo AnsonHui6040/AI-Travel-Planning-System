@@ -62,7 +62,17 @@ export default async function DaysPage({ params, searchParams }: { params: Promi
     if (e.kind !== "item") return [];
     const item = view.items[e.item_id];
     if (!item) return [];
-    return [{ itemId: e.item_id, name: item.nameZh, start: e.start, end: e.end, meta: item.atRisk ? "At Risk" : (VERIFICATION_LABELS[item.verificationStatus] ?? ""), risk: item.atRisk }];
+    return [
+      {
+        itemId: e.item_id,
+        name: item.nameZh,
+        start: e.start,
+        end: e.end,
+        meta: item.atRisk ? "At Risk" : item.filledBy === "ai" ? "AI 填寫" : (VERIFICATION_LABELS[item.verificationStatus] ?? ""),
+        risk: item.atRisk,
+        area: item.area ?? (item.zoneId ? `zone:${item.zoneId}` : null),
+      },
+    ];
   });
   const fixed = day.entries.flatMap((e) => (e.kind === "fixed" ? [{ name: e.name, start: e.start, end: e.end }] : []));
   const legs: Record<string, EditorLeg> = Object.fromEntries(Object.entries(view.travel).map(([k, t]) => [k, { minutes: t.minutes, mode: t.mode, source: t.source }]));
@@ -138,7 +148,7 @@ export default async function DaysPage({ params, searchParams }: { params: Promi
               view.canEdit ? (
                 <div className="screen-actions">
                   {!closed ? (
-                    <Link className="secondary" href={`/trips/${tripId}/items/new`}>
+                    <Link className="secondary" href={`/trips/${tripId}/items/quick`}>
                       新增地點
                     </Link>
                   ) : null}

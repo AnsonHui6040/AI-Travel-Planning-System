@@ -521,6 +521,34 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
   return { placements: placements.sort((a, b) => a.start.localeCompare(b.start)), overflow };
 }
 
+// 有關聯預訂、且預訂在這一天的地點：時間由預訂決定（不移動）。沒有結束時間時以停留推算
+export function pinnedByBookings(
+  bookings: readonly BookingConstraint[],
+  date: string,
+  tripTimezone: string,
+  order: readonly string[],
+  stayOf: (itemId: string) => number,
+): Map<string, { start: string; end: string }> {
+  const pinned = new Map<string, { start: string; end: string }>();
+  for (const b of bookings) {
+    if (!b.item_id || !order.includes(b.item_id) || b.kind === "lodging") continue;
+    const s = bookingLocal(b.starts_at, tripTimezone);
+    if (s.date !== date) continue;
+    const e = b.ends_at ? bookingLocal(b.ends_at, tripTimezone) : null;
+    const end = e && e.date === date ? e.time : null;
+    const endMin = end ? toMin(end) : Math.min(toMin(s.time) + stayOf(b.item_id), LAST_MINUTE);
+    pinned.set(b.item_id, { start: s.time, end: end ?? toHhmm(endMin) });
+  }
+  return pinned;
+}
+
+// 一天的固定活動（基線的固定活動與預訂）
+export function fixedOn(baseline: TripBaselineData, bookings: readonly BookingConstraint[], date: string): Array<{ name: string; start: string; end: string }> {
+  return withBookings(baseline, bookings, () => null)
+    .fixed_activities.filter((a) => a.date === date)
+    .map((a) => ({ name: a.name, start: a.start, end: a.end ?? a.start }));
+}
+
 // ---------- 套用計畫（也用於差異畫面的每日時間） ----------
 
 export interface ApplyPlan {
@@ -724,7 +752,6 @@ export function planTripFileApply(
   const finalSlot = new Map<string, { date: string; start: string; end: string } | null>(currentSlot);
   const nameOf = (id: string) => kept.get(id)?.name ?? [...newIds.entries()].map(([i, nid]) => (nid === id ? file.places[i]?.name : undefined)).find(Boolean) ?? "";
   const stayOf = (id: string) => stays.get(id) ?? [...newIds.entries()].map(([i, nid]) => (nid === id ? newFields.get(i)?.suggested_stay_minutes : undefined)).find((v) => v !== undefined) ?? NEW_PLACE_STAY_MINUTES;
-  const fixedBaseline = withBookings(state.baseline, effectiveBookings, () => null);
   const dayPlans: ApplyPlan["days"] = [];
   const unscheduleCandidates = new Set<string>();
   const placedNow = new Set<string>();
@@ -745,21 +772,12 @@ export function planTripFileApply(
       if (!r.placeOf.includes(p.itemId) && !removed.has(p.itemId) && !order.includes(p.itemId)) order.splice(Math.min(k, order.length), 0, p.itemId);
     });
     const start = r.dayStart.get(date) ?? current[0]?.start ?? DEFAULT_DAY_START;
-    const pinned = new Map<string, { start: string; end: string }>();
-    for (const b of effectiveBookings) {
-      if (!b.item_id || !order.includes(b.item_id) || b.kind === "lodging") continue;
-      const s = bookingLocal(b.starts_at, state.trip.timezone);
-      if (s.date !== date) continue;
-      const e = b.ends_at ? bookingLocal(b.ends_at, state.trip.timezone) : null;
-      const end = e && e.date === date ? e.time : null;
-      const endMin = end ? toMin(end) : Math.min(toMin(s.time) + stayOf(b.item_id), 23 * 60 + 59);
-      pinned.set(b.item_id, { start: s.time, end: end ?? toHhmm(endMin) });
-    }
+    const pinned = pinnedByBookings(effectiveBookings, date, state.trip.timezone, order, stayOf);
     const stayChanged = (id: string) => stays.get(id) !== undefined && stays.get(id) !== state.places.find((p) => p.id === id)?.stayMinutes;
     const unchanged = order.length === current.length && order.every((id, k) => current[k]?.itemId === id) && !order.some(stayChanged) && (order.length === 0 || current[0]?.start === start);
     if (unchanged) continue;
     if (!on(`day:${date}`)) continue;
-    const fixed = fixedBaseline.fixed_activities.filter((a) => a.date === date).map((a) => ({ name: a.name, start: a.start, end: a.end ?? a.start }));
+    const fixed = fixedOn(state.baseline, effectiveBookings, date);
     const computed = dayPlacements({
       date,
       order,

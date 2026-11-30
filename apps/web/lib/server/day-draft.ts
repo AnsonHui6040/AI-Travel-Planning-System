@@ -53,6 +53,8 @@ export interface CardItem {
   checkedAt: string | null;
   mapsUrl: string | null;
   area: string | null;
+  // T27 的分區（依地區排序用）
+  zoneId: string | null;
 }
 
 export interface TravelInfo {
@@ -295,6 +297,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
       checkedAt: (r.checked_at as string | null) ?? null,
       mapsUrl: (r.maps_url as string | null) ?? null,
       area: (r.area as string | null) ?? null,
+      zoneId: (r.zone_id as string | null) ?? null,
       photo: photoDisplay(
         { name_zh: String(r.name_zh), name_local: (r.name_local as string | null) ?? null, address: (r.address as string | null) ?? null },
         photos,

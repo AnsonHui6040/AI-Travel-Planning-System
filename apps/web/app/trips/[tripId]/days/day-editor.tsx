@@ -8,7 +8,7 @@ import { ITEM_TYPE_LABELS, TRAVEL_MODE_LABELS, USER_TRAVEL_MODES } from "../../.
 import type { EditResult } from "../../../../lib/server/item-edit-core";
 import type { TripEditResult } from "../../../../lib/server/trip-edit-core";
 import { editItem, saveDayBatch } from "../items/actions";
-import { saveTravelLeg } from "./actions";
+import { arrangeDay, saveTravelLeg } from "./actions";
 
 // 決策 0011：行程分頁的當日清單與清單內編輯模式（類似 iOS 提醒事項）。
 // 一般模式：每項一行，點進去看詳情；相鄰兩項之間顯示交通（成員輸入、T28 估算或未設定）。
@@ -23,6 +23,8 @@ export interface EditorRow {
   end: string;
   meta: string;
   risk: boolean;
+  // 決策 0012 B：地區（地區文字或 T27 分區），依地區排序用
+  area: string | null;
 }
 
 export interface EditorLeg {
@@ -178,6 +180,9 @@ export function DayEditor({
   const [insertAfter, setInsertAfter] = useState<number | null>(null);
   const [state, action, pending] = useActionState<EditResult | null, FormData>(saveDayBatch, null);
   const [swapState, swapAction, swapPending] = useActionState<EditResult | null, FormData>(editItem, null);
+  const [arrangeState, arrangeAction, arrangePending] = useActionState<EditResult | null, FormData>(arrangeDay, null);
+  // 有兩個以上地點填了地區時才能依地區排序
+  const byArea = rows.filter((r) => r.area !== null).length >= 2;
   const listRef = useRef<HTMLOListElement>(null);
   const dragging = useRef<number | null>(null);
   const signature = rows.map((r) => `${r.itemId}@${r.start}-${r.end}`).join("|");
@@ -331,6 +336,30 @@ export function DayEditor({
           </button>
         ) : null}
       </div>
+      {canEdit && !editing && rows.length > 0 ? (
+        <form key={signature} action={arrangeAction} className="day-arrange">
+          <input type="hidden" name="tripId" value={tripId} />
+          <input type="hidden" name="date" value={date} />
+          <label>
+            出發
+            <input type="time" name="start" step={300} defaultValue={rows[0]?.start} />
+          </label>
+          <button className="secondary" type="submit" name="by" value="start" disabled={arrangePending}>
+            重排時間
+          </button>
+          {byArea ? (
+            <button className="secondary" type="submit" name="by" value="area" disabled={arrangePending}>
+              依地區排序
+            </button>
+          ) : null}
+        </form>
+      ) : null}
+      {arrangeState && !editing ? (
+        <p role="status" className={arrangeState.ok ? "edit-result" : "edit-result error"}>
+          {arrangeState.message}
+          {arrangeState.ok && arrangeState.warnings.length > 0 ? `（提醒：${arrangeState.warnings.join("、")}）` : null}
+        </p>
+      ) : null}
       {editing && fixed.length > 0 ? (
         <p className="muted edit-hint">固定活動：{fixed.map((f) => `${f.start} ${f.name}`).join("、")}</p>
       ) : null}
