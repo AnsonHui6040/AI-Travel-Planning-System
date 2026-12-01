@@ -15,3 +15,5 @@ allowBuilds:
 # 依賴漏洞修補：GHSA-mrhx-c7xc-m3w5（zod <4.6.6），經 workflow > @workflow/cli > @vercel/cli-auth 間接帶入
 overrides:
   "zod@<4.6.6": 4.6.7
+  # GHSA-ghv9-86vm-4v8m（eslint 經由 cross-spawn 7.0.x）
+  "cross-spawn@<7.1.0": 7.1.0
