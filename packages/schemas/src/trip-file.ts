@@ -88,6 +88,8 @@ export const fileBooking = z.strictObject({
   place: optionalNullable(fileId),
   // 不匯出；匯入時省略表示不變
   confirmation_code: optionalNullable(text(BOOKING_LIMITS.code)),
+  // 決策 0013 B：航班起飛前的報到緩衝（分鐘）；null 為預設 120
+  buffer_minutes: optionalNullable(z.int().min(0).max(600)),
 });
 
 export const filePlace = z.strictObject({

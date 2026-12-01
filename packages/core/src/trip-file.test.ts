@@ -271,11 +271,11 @@ describe("差異", () => {
       ] },
       { date: "2026-12-11", placements: [{ itemId: C, start: "11:00", end: "12:00", name: "上野公園" }] },
     ]);
-    // 12/11 若從 12:30 開始會與 13:00 的美術館重疊：排到固定活動之後
+    // 12/11 若從 12:30 開始會與 13:00 的美術館重疊：排到固定活動之後，並留下交通與 15 分鐘緩衝（與 checkDay 相同）
     const g = edit(s, (x) => {
       x.days[1] = { date: "2026-12-11", start: "12:30", places: ["c3000000"] };
     });
-    expect(plan(s, g).days[0]?.placements[0]).toMatchObject({ start: "14:00", end: "15:00" });
+    expect(plan(s, g).days[0]?.placements[0]).toMatchObject({ start: "14:45", end: "15:45" });
   });
 
   it("每日：只改出發時間時整天重算；沒有寫出發時間時沿用目前第一項", () => {
@@ -735,5 +735,66 @@ describe("身分與重複匯入（決策 0013 A）", () => {
       for (const pl of x.places) delete pl.address;
     });
     expect(diff(s, f)).toEqual([]);
+  });
+});
+
+// ---------- 決策 0013 B：航班日的排程 ----------
+
+describe("航班日（決策 0013 B）", () => {
+  const flight = (startsAt: string, endsAt: string | null, extra: Partial<FileState["bookings"][number]> = {}) => ({
+    id: "f7000000-0000-4000-8000-000000000007",
+    kind: "flight" as const,
+    title: "BR197",
+    starts_at: startsAt,
+    ends_at: endsAt,
+    timezone: "Asia/Tokyo",
+    location: null,
+    item_id: null,
+    note: null,
+    ...extra,
+  });
+
+  it("回程日：排不進報到前的地點列出（FLIGHT_BUFFER），不推到降落之後", () => {
+    // 12/11 是最後一天，15:00 起飛 → 13:00 報到，地點須在 12:15 前結束
+    const s = state({ baseline: { ...baseline, fixed_activities: [] }, bookings: [flight("2026-12-11T06:00:00.000Z", "2026-12-11T09:30:00.000Z")] });
+    const f = edit(s, (x) => {
+      x.days[1] = { date: "2026-12-11", start: "09:00", places: ["c3000000", "b2000000", "a1000000"] };
+      at(x.days, 0).places = [];
+    });
+    const found = issues(s, f);
+    expect(found).toEqual([expect.objectContaining({ path: ["days", 1, "places"], code: "FLIGHT_BUFFER", message: expect.stringContaining("淺草寺") })]);
+    expect(found[0]?.message).toContain("13:00");
+  });
+
+  it("回程日：放得下時排在報到前，留下交通與緩衝", () => {
+    const s = state({ baseline: { ...baseline, fixed_activities: [] }, bookings: [flight("2026-12-11T06:00:00.000Z", "2026-12-11T09:30:00.000Z")] });
+    const f = edit(s, (x) => {
+      x.days[1] = { date: "2026-12-11", start: "09:00", places: ["c3000000", "b2000000"] };
+      at(x.days, 0).places = ["a1000000"];
+    });
+    const day = plan(s, f).days.find((d) => d.date === "2026-12-11");
+    expect(day?.placements.map((p) => `${p.start}-${p.end}`)).toEqual(["09:00-10:00", "10:30-12:00"]);
+  });
+
+  it("行程中的航班：降落後可以繼續排", () => {
+    // 12/10 不是最後一天：11:00 起飛、12:00 降落 → 報到 09:00–12:00，之後再排
+    const s = state({ baseline: { ...baseline, fixed_activities: [] }, bookings: [flight("2026-12-10T02:00:00.000Z", "2026-12-10T03:00:00.000Z")] });
+    const f = edit(s, (x) => {
+      at(x.days, 0).places = ["a1000000", "b2000000"];
+      at(x.days, 0).start = "06:00";
+    });
+    const day = plan(s, f).days.find((d) => d.date === "2026-12-10");
+    expect(day?.placements.map((p) => `${p.start}-${p.end}`)).toEqual(["06:00-07:00", "12:45-14:15"]);
+  });
+
+  it("檔案的預訂可以修改航班的緩衝；匯出只在航班寫出 buffer_minutes", () => {
+    const s = state({ bookings: [flight("2026-12-11T06:00:00.000Z", "2026-12-11T09:30:00.000Z"), ...state().bookings] });
+    const exported = exportTripFile(s);
+    expect(exported.bookings[0]).toMatchObject({ kind: "flight", buffer_minutes: null });
+    expect("buffer_minutes" in (exported.bookings[1] ?? {})).toBe(false);
+    const f = edit(s, (x) => {
+      at(x.bookings, 0).buffer_minutes = 90;
+    });
+    expect(plan(s, f).bookings.update).toEqual([{ ref: 0, id: "f7000000-0000-4000-8000-000000000007", data: { buffer_minutes: 90 } }]);
   });
 });

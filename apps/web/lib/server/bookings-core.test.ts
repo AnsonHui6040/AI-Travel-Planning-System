@@ -97,8 +97,19 @@ describe("saveBookingAction", () => {
         confirmation_code: "ZX9QK2",
         note: null,
         item_id: null,
+        buffer_minutes: null,
       },
     ]);
+  });
+
+  it("航班的報到緩衝（決策 0013 B）：空白為預設；其他類型不保存", async () => {
+    const { d, calls } = deps();
+    await saveBookingAction(d, form({ kind: "flight", bufferMinutes: "60" }));
+    expect(calls[0]?.[3]).toMatchObject({ kind: "flight", buffer_minutes: 60 });
+    await saveBookingAction(d, form({ kind: "flight", bufferMinutes: "" }));
+    expect(calls[1]?.[3]).toMatchObject({ buffer_minutes: null });
+    await saveBookingAction(d, form({ kind: "restaurant", bufferMinutes: "60" }));
+    expect(calls[2]?.[3]).toMatchObject({ buffer_minutes: null });
   });
 
   it("跨日：結束填日期與時間；沒有結束時間時為 null", async () => {
@@ -123,6 +134,8 @@ describe("saveBookingAction", () => {
     [{ location: "長".repeat(201) }, "地點最多 200 字"],
     [{ note: "長".repeat(501) }, "備註最多 500 字"],
     [{ itemId: "not-a-uuid" }, "資料不正確，請重新檢查"],
+    [{ kind: "flight", bufferMinutes: "601" }, "報到緩衝為 0–600 分鐘"],
+    [{ kind: "flight", bufferMinutes: "1.5" }, "報到緩衝為 0–600 分鐘"],
   ])("輸入不正確 %o → %s", async (over, message) => {
     const { d, calls } = deps();
     expect(await saveBookingAction(d, form(over))).toEqual({ ok: false, message });

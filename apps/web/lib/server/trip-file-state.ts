@@ -52,7 +52,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
       .eq("candidate_role", "primary")
       .order("created_at")
       .limit(300),
-    session.from("bookings").select("id, kind, title, starts_at, ends_at, timezone, location, note, item_id").eq("trip_id", tripId).order("starts_at").limit(300),
+    session.from("bookings").select("id, kind, title, starts_at, ends_at, timezone, location, note, item_id, buffer_minutes").eq("trip_id", tripId).order("starts_at").limit(300),
     session.from("checklists").select("id, kind, title, created_at").eq("trip_id", tripId).order("created_at").limit(30),
     session.from("checklist_items").select("id, list_id, text, checked, created_at").eq("trip_id", tripId).order("created_at").limit(2000),
     session.from("travel_legs").select("from_item_id, to_item_id, minutes").eq("trip_id", tripId).limit(500),
@@ -125,6 +125,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
       location: scrubOrNull(b.location)?.slice(0, 200) ?? null,
       note: scrubOrNull(b.note)?.slice(0, 500) ?? null,
       item_id: b.item_id ? String(b.item_id) : null,
+      buffer_minutes: typeof b.buffer_minutes === "number" ? b.buffer_minutes : null,
     })),
     checklists: (listRows ?? []).map((c) => ({
       id: String(c.id),

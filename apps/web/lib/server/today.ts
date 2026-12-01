@@ -67,7 +67,7 @@ export async function loadToday(tripId: string, requestedDate: string | undefine
   const parsedBaseline = baseline ? tripBaselineData.safeParse(baseline.data) : null;
   const { data: bookingRows } = await session
     .from("bookings")
-    .select("id, kind, title, starts_at, ends_at, timezone, location, confirmation_code, item_id")
+    .select("id, kind, title, starts_at, ends_at, timezone, location, confirmation_code, item_id, buffer_minutes")
     .eq("trip_id", tripId)
     .order("starts_at")
     .limit(300);
@@ -81,6 +81,7 @@ export async function loadToday(tripId: string, requestedDate: string | undefine
     location: b.location ? String(b.location) : null,
     item_id: b.item_id ? String(b.item_id) : null,
     confirmation_code: b.confirmation_code ? String(b.confirmation_code) : null,
+    buffer_minutes: typeof b.buffer_minutes === "number" ? b.buffer_minutes : null,
   }));
   const scheduledOn = new Map((rows ?? []).map((r) => [String(r.id), String(r.scheduled_date)]));
   const merged = parsedBaseline?.success ? withBookings(parsedBaseline.data, bookings, (itemId) => scheduledOn.get(itemId) ?? null) : null;

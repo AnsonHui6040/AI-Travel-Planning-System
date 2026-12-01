@@ -190,3 +190,11 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | `visit_of` 只能指向同一行程的地點、不可修改；地點欄位同步到每一次造訪 | 0013-A | pgTAP `32_place_visits.test.sql` | 已驗收 |
 | 失敗的匯入不留下部分資料；同一個確認送出兩次不重複新增 | 0013-A | pgTAP `32_place_visits.test.sql`、`31_trip_file.test.sql` | 已驗收 |
 | 預訂（類型＋開始＋標題）、清單（類型＋標題）、清單項目（文字）的比對 | 0013-A | `trip-file.test.ts` | 已驗收 |
+
+## 決策 0013 B 航班日的排程
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 每個航班起飛前 120 分鐘報到，可在每筆航班預訂修改 | 0013-B | `packages/core/src/bookings.test.ts`；`apps/web/lib/server/bookings-core.test.ts`；pgTAP `supabase/tests/33_flight_buffer.test.sql`；E2E `apps/web/e2e/flight-day.spec.ts` | 已驗收 |
+| 離開的航班之後不排地點，排不下的列出（FLIGHT_BUFFER）；行程中的航班降落後繼續排 | 0013-B | `packages/core/src/trip-file.test.ts`；E2E | 已驗收 |
+| 固定活動前後留下交通與緩衝，與 checkDay、草案、Incident、Morning Check 一致 | 0013-B | `trip-file.test.ts`；`bookings.test.ts`（`planFeasibleDays`）；`apps/web/lib/server/arrange-core.test.ts` | 已驗收 |
