@@ -1,10 +1,24 @@
 import { TRIP_FILE_LIMITS, tripFile, type TripFile } from "@atps/schemas";
-import { Document, isAlias, isMap, isNode, isPair, isScalar, LineCounter, parseAllDocuments, visit, type Node } from "yaml";
+import { Document, isAlias, isMap, isNode, isPair, isScalar, isSeq, LineCounter, parseAllDocuments, visit, type Node } from "yaml";
 import type { z } from "zod";
 
 // 決策 0012：行程設定檔的 YAML 文字。匯出時附上規則與給對話 AI 的說明（註解）；匯入時檔案是外部資料：
-// 大小上限、只接受單一文件、不接受錨點與別名、自訂標籤與合併鍵，以版本 1 的 schema 驗證（未知欄位拒絕）。
-// 錯誤指出第幾行與欄位，不包含檔案的其他內容。
+// 大小上限、只接受單一文件、不接受自訂標籤，以版本 1 的 schema 驗證（未知欄位拒絕）。
+// 對話 AI 或序列化工具產生的合法 YAML 先整理再驗證（2026-12-01 使用者回報匯入失敗）：
+// 去掉程式碼圍欄與前後說明；錨點、別名與合併鍵展開（別名展開次數有上限）；沒有引號的數字照原文當文字（id 開頭的 0 不會消失），
+// 只有 version、stay_minutes 是數字。錯誤指出第幾行與欄位，不包含檔案的其他內容。
+
+// 檔案中可以是數字的欄位；其他沒有引號的數字照原文當文字
+const NUMERIC_KEYS = new Set(["version", "stay_minutes"]);
+// 錨點與別名展開次數上限（防止展開爆量）；一般行程即使每個地點都引用同一份營業日也遠低於此數
+const MAX_ALIAS_COUNT = 200;
+
+// 對話 AI 常把 YAML 包在 ```yaml 程式碼圍欄裡，前後加說明：只取圍欄內的內容
+export function unwrapTripFileText(text: string): string {
+  // 圍欄必須在行首（檔案開頭的規則註解也提到 ```，不能當作圍欄）
+  const fenced = /(?:^|\n)```[\w-]*[^\S\n]*\n([\s\S]*?)\n```[^\S\n]*(?:\n|$)/.exec(text);
+  return fenced?.[1] !== undefined ? fenced[1] : text;
+}
 
 export const TRIP_FILE_HEADER = `# 行程設定檔（版本 1）
 #
@@ -16,6 +30,17 @@ export const TRIP_FILE_HEADER = `# 行程設定檔（版本 1）
 # 5. 上網查到的資料（營業時間、停留、地區、預約、Google Maps 連結）請填 source（來源網址）與 checked（查詢日期 YYYY-MM-DD）。
 # 6. maps_url 只接受 https 的 Google Maps 連結；不知道時寫 null。不要加入評分、照片或其他欄位。
 # 7. 要刪除的地點直接從 places 與 days 移除；App 匯入時會列出差異，由使用者確認。
+#
+# YAML 格式：
+# 8. 只用基本 YAML：物件、清單、文字、數字、true／false、null。不要用錨點與別名（& 與 *）、合併鍵（<<）、標籤（!!）或多份文件（---）；
+#    內容相同也要每一筆完整寫出。用程式產生 YAML 時關閉自動產生錨點。
+# 9. 文字一律加雙引號，包括 id、日期、時間、網址與列舉值；只有 version、stay_minutes 是數字，true／false 與 null 不加引號。
+# 10. 兩個空格縮排，不用 Tab；不要用多行文字（| 或 >）。
+# 11. 不要新增沒有的欄位、重複的鍵或重複的 id；days 裡的地點必須是 places 中的 id 或新地點的 name。
+# 12. 只改使用者要求的部分，其餘照原樣保留；不要改既有清單項目的 checked，新增的清單項目 checked 為 false。
+# 13. 查不到或無法確認的資料寫 null，不要編造來源、日期或網址。
+# 14. 使用者的要求與唯讀資料或預訂時間衝突時，保留唯讀資料與預訂時間。
+# 15. 輸出前檢查語法、欄位、id 與地點引用；只輸出 YAML 本身，不要加 \`\`\` 或任何說明文字。
 #
 # 欄位：type 為 attraction、restaurant、shopping、photography、activity；reservation 為 none、recommended、required；
 # opening_hours 每一段為 {days: [mon, tue, ...], open, close} 或 {date: YYYY-MM-DD, open, close}；
@@ -71,11 +96,12 @@ function issueMessage(issue: z.core.$ZodIssue): string {
 
 const decline = (line: number | null, message: string): ParseResult => ({ ok: false, issues: [{ line, field: null, message }] });
 
-export function parseTripFileText(text: string): ParseResult {
+export function parseTripFileText(raw: string): ParseResult {
+  const text = unwrapTripFileText(raw);
   if (new TextEncoder().encode(text).length > TRIP_FILE_LIMITS.bytes) return decline(null, `檔案太大（上限 ${TRIP_FILE_LIMITS.bytes / 1000} KB）`);
   if (text.trim() === "") return decline(null, "檔案是空的");
   const counter = new LineCounter();
-  const docs = parseAllDocuments(text, { version: "1.2", schema: "core", merge: false, uniqueKeys: true, prettyErrors: false, lineCounter: counter });
+  const docs = parseAllDocuments(text, { version: "1.2", schema: "core", merge: true, uniqueKeys: true, prettyErrors: false, lineCounter: counter });
   if (!Array.isArray(docs)) return decline(null, "YAML 格式不正確");
   if (docs.length !== 1) return decline(null, "只能有一份文件（不要使用 ---）");
   const doc = docs[0];
@@ -86,12 +112,7 @@ export function parseTripFileText(text: string): ParseResult {
 
   const unsafe: Array<{ line: number | null; message: string }> = [];
   visit(doc, {
-    Alias(_, node) {
-      unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援錨點與別名（& 與 *）" });
-      return visit.BREAK;
-    },
     Node(_, node) {
-      if (node.anchor) unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援錨點與別名（& 與 *）" });
       if (node.tag) unsafe.push({ line: lineAt(node.range?.[0]), message: "不支援自訂標籤（!!）" });
       return unsafe.length > 0 ? visit.BREAK : undefined;
     },
@@ -99,11 +120,22 @@ export function parseTripFileText(text: string): ParseResult {
   const first = unsafe[0];
   if (first) return decline(first.line, first.message);
 
+  // 另一次走訪：有 Scalar 時 yaml 不再對純量呼叫 Node，標籤檢查要先完成
+  visit(doc, {
+    // 沒有引號的數字：除 version、stay_minutes 外照原文當文字
+    Scalar(_, node, path) {
+      if (typeof node.value !== "number" || node.type !== "PLAIN" || typeof node.source !== "string") return;
+      const parent = path[path.length - 1];
+      const key = isPair(parent) && isScalar(parent.key) ? parent.key.value : null;
+      if (isSeq(parent) || (typeof key === "string" && !NUMERIC_KEYS.has(key))) node.value = node.source;
+    },
+  });
+
   let json: unknown;
   try {
-    json = doc.toJS({ maxAliasCount: 0 });
-  } catch {
-    return decline(null, "YAML 格式不正確");
+    json = doc.toJS({ maxAliasCount: MAX_ALIAS_COUNT });
+  } catch (error) {
+    return decline(null, error instanceof ReferenceError ? "別名太多，請把每一筆完整寫出" : "YAML 格式不正確");
   }
 
   const lineOf = (path: ReadonlyArray<string | number>): number | null => {

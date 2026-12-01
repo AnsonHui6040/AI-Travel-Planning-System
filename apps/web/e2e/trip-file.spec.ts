@@ -287,3 +287,31 @@ test("手機經區域網路以 http 開啟：沒有剪貼簿 API、下載端點�
   expect(copied[0]).toMatch(/^以下是我的旅行行程設定檔/);
   expect(copied[0]).toContain("淺草寺");
 });
+
+// 2026-12-01 使用者回報：對話 AI 回傳的檔案有錨點與別名（序列化工具自動產生），並包在程式碼圍欄裡，匯入失敗
+test("對話 AI 回傳的檔案（程式碼圍欄、前後說明、錨點與別名、沒有引號的 id）可以匯入", async ({ page, context, baseURL }) => {
+  const owner = await signInAsNewUser(context, baseURL ?? "");
+  const tripId = await createTrip(owner.userId, "AI 回傳格式");
+  await saveBaselineAsAdmin(tripId, baseline);
+  await markBaselineConfirmedAsAdmin(tripId);
+  await confirmTripAsAdmin(tripId);
+  const item = await createItem(tripId, { name_zh: "淺草寺" });
+  await setItemFieldsAsAdmin(item, { verification_status: "verified", lifecycle_status: "verified" });
+
+  const original = await fetchFile(page, tripId, baseURL);
+  // 對話 AI 通常保留開頭的規則註解（其中也提到 ```）
+  const header = original.slice(0, original.indexOf("\nversion:") + 1);
+  expect(header).toContain("```");
+  const doc = parse(original) as FileDoc;
+  const everyday = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
+  const hours = [{ days: everyday, open: "10:00", close: "20:00" }];
+  doc.places.push({ name: "一蘭拉麵", type: "restaurant", stay_minutes: 45, opening_hours: hours, source: "https://example.com/a", checked: "2026-12-01" });
+  doc.places.push({ name: "鳥貴族", type: "restaurant", stay_minutes: 60, opening_hours: hours, source: "https://example.com/b", checked: "2026-12-01" });
+  const aliased = stringify(doc, { aliasDuplicateObjects: true }).replace(/id: "(\w+)"/, "id: $1");
+  expect(aliased).toMatch(/\*\w+/);
+  await importText(page, tripId, `以下是修改後的檔案：\n\n\`\`\`yaml\n${header}${aliased}\`\`\`\n\n已加入兩間餐廳。`);
+
+  await expect(page.getByRole("heading", { name: "確認差異" })).toBeVisible();
+  await expect(page.getByRole("checkbox", { name: "新增 一蘭拉麵" })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: "新增 鳥貴族" })).toBeChecked();
+});
