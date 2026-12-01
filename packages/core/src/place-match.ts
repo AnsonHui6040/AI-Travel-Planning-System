@@ -108,3 +108,32 @@ export function matchPlace(input: MatchInput, candidates: readonly MatchCandidat
   if (same.length > 1) return { kind: "maybe", ids: same };
   return maybe.length > 0 ? { kind: "maybe", ids: maybe } : { kind: "new" };
 }
+
+// 資料庫中已有的重複地點（五日 YAML 報告修正）：完整名稱正規化後相同、沒有矛盾特徵（place_id 不同、地址不同、座標相距超過 300 公尺）。
+// 依原本的順序分組，只回傳兩筆以上的組
+export function duplicateGroups(candidates: readonly MatchCandidate[]): string[][] {
+  const groups: MatchCandidate[][] = [];
+  for (const c of candidates) {
+    const name = normalizeText(c.name);
+    if (name === "") continue;
+    const group = groups.find((g) => {
+      const first = g[0];
+      return first !== undefined && normalizeText(first.name) === name && g.every((o) => !conflicting(o, c));
+    });
+    if (group) group.push(c);
+    else groups.push([c]);
+  }
+  return groups.filter((g) => g.length > 1).map((g) => g.map((c) => c.id));
+}
+
+function conflicting(a: MatchCandidate, b: MatchCandidate): boolean {
+  const pa = a.placeId ?? (a.mapsUrl ? placeIdFromMapsUrl(a.mapsUrl) : null);
+  const pb = b.placeId ?? (b.mapsUrl ? placeIdFromMapsUrl(b.mapsUrl) : null);
+  if (pa !== null && pb !== null) return pa !== pb;
+  const aa = a.address ? normalizeText(a.address) : null;
+  const ab = b.address ? normalizeText(b.address) : null;
+  if (aa !== null && ab !== null && aa !== ab) return true;
+  const ca = a.coords ?? coordsFromMapsUrl(a.mapsUrl);
+  const cb = b.coords ?? coordsFromMapsUrl(b.mapsUrl);
+  return ca !== null && cb !== null && distanceMeters(ca, cb) > MATCH_DIFFERENT_METERS;
+}

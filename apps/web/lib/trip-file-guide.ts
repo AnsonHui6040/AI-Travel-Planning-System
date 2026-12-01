@@ -12,7 +12,7 @@ export const GUIDE_SECTIONS: ReadonlyArray<{ key: string; label: string; fields:
   { key: "trip", label: "行程", fields: "name、destination、start_date、end_date、timezone", edit: "可改" },
   { key: "lodgings", label: "住宿", fields: "旅行基線的住宿", edit: "唯讀" },
   { key: "fixed_activities", label: "固定活動", fields: "已付款或已約好的活動", edit: "唯讀" },
-  { key: "bookings", label: "預訂", fields: "kind、title、start、end（YYYY-MM-DD HH:mm）、location、note、buffer_minutes（航班報到，預設 120）", edit: "可改，時間不移動" },
+  { key: "bookings", label: "預訂", fields: "kind、title、start、end（YYYY-MM-DD HH:mm）、location、note、place（航班填機場的地點 id）、buffer_minutes（航班報到，預設 120）", edit: "可改，時間不移動" },
   {
     key: "places",
     label: "地點",
@@ -20,7 +20,7 @@ export const GUIDE_SECTIONS: ReadonlyArray<{ key: string; label: string; fields:
     edit: "可改，AI 填寫",
   },
   { key: "days", label: "每日", fields: "date、start（HH:mm）、places 的順序；再訪寫 {place, note}", edit: "可改，時間由 App 推算" },
-  { key: "schedule", label: "App 計算的時間", fields: "到達、離開、到下一站的交通、最晚結束、固定活動與緩衝", edit: "唯讀，匯入時忽略" },
+  { key: "schedule", label: "App 計算的時間", fields: "計算時的 revision、到達、離開、到下一站的交通與來源（user、estimate、default、same_place）、最晚結束、固定活動與緩衝", edit: "唯讀，匯入時忽略" },
   { key: "checklists", label: "清單", fields: "kind（packing、todo）、title、items", edit: "可改" },
 ];
 
@@ -32,11 +32,11 @@ export const GUIDE_RULES: ReadonlyArray<string> = [
   "maps_url 只接受 https 的 Google Maps 連結",
   "檔案不含預約碼；匯入時保留原本的預約碼",
   "只用基本 YAML：不要用錨點與別名（& 與 *）、合併鍵、標籤",
-  "文字一律加雙引號；只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes 是數字",
+  "文字一律加雙引號；只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes、travel_minutes 是數字",
   "只改要求的部分；查不到的資料寫 null，不要編造",
   "只輸出 YAML，不要加 ``` 或說明文字",
   "已有的項目不要再新增，沿用 id；同一個地點再去寫 {place, note}",
-  "先排固定活動、預訂與航班報到（起飛前 120 分鐘），以 schedule 判斷排不排得下",
+  "先排固定活動、預訂與航班報到（起飛前 120 分鐘），航班的 place 填機場；以 schedule 判斷排不排得下",
   "排不下時依序：刪除重複、刪除 optional、移到其他天、縮短到 min_stay_minutes；不刪 required 與預訂",
   "收到驗證報告時修正每一項；無法解決時保留資料並加 YAML 註解",
 ];

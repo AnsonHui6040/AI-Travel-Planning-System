@@ -106,7 +106,10 @@ test("排不下：列出原因並附驗證報告，「複製給 AI」複製報�
   await page.goto(`/trips/${tripId}/file/import`);
   await page.getByLabel("或貼上設定檔").fill(stringify(doc));
   await page.getByRole("button", { name: "檢查差異" }).click();
-  await expect(page.getByRole("list", { name: "檔案錯誤" })).toContainText("排不下");
+  // 五日 YAML 報告修正：排不下的問題在差異畫面以這份勾選計算（與確認相同），不能套用
+  await expect(page.getByRole("heading", { name: "確認差異" })).toBeVisible();
+  await expect(page.getByRole("status").filter({ hasText: "排不下" })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^套用 \d+ 項$/ })).toBeDisabled();
   await expectNoScroll(page, "排不下");
   await capture(page, "report-invalid");
   const report = await copied(page, "複製給 AI");

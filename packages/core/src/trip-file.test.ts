@@ -115,7 +115,7 @@ const diff = (s: FileState, f: TripFileData, role: "owner" | "companion" = "owne
 };
 const issues = (s: FileState, f: TripFileData) => {
   const r = diffTripFile(s, f, ctx);
-  return r.ok ? [] : r.issues;
+  return r.ok ? r.blocking : r.issues;
 };
 
 describe("匯出", () => {
@@ -368,7 +368,7 @@ describe("檔案錯誤：指出位置，行程不變", () => {
     const f = edit(s, (x) => {
       x.trip.id = "bbbbbbbb";
     });
-    expect(issues(s, f)).toEqual([{ path: ["trip", "id"], message: expect.stringContaining("另一個行程"), code: "OTHER_TRIP" }]);
+    expect(issues(s, f)).toEqual([{ path: ["trip", "id"], message: expect.stringContaining("另一個行程"), code: "OTHER_TRIP", trips: expect.any(Object) }]);
   });
 
   it("找不到的 id、重複的 id", () => {

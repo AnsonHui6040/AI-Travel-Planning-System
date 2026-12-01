@@ -2,7 +2,7 @@
 
 import { FIELD_LABELS, type DiffEntry, type DiffSection } from "@atps/core";
 import Link from "next/link";
-import { useState, useTransition } from "react";
+import { useRef, useState, useTransition } from "react";
 import { SafeLink } from "../../../../../components/safe-markdown";
 import { copyText } from "../../../../../lib/copy-text";
 import { REPORT_PROMPT } from "../../../../../lib/trip-file-guide";
@@ -14,6 +14,8 @@ import { confirmTripFileAction, previewTripFileAction } from "../actions";
 // 檔案內容一律當資料顯示（React 文字節點；連結經 SafeLink）。換畫面時切換的按鈕給不同 key
 // 決策 0013 A：可能重複（只有名稱相同）的項目在詳情選擇更新或新增，伺服器以選擇重新計算差異；未選擇時不能套用
 // 決策 0013 C：檔案錯誤與需要注意的差異（較舊的修訂、可能重複）附驗證報告，「複製給 AI」複製報告與修改的指令
+// 五日 YAML 報告修正：每次改變勾選都由伺服器以同一份勾選重算（每日的時間與排不下的問題），確認時送回同一份勾選；
+// 資料庫中已有的重複地點與清單標為「重複」，預設勾選刪除
 
 type Step = "input" | "diff" | "done";
 type Mode = Extract<PreviewResult, { state: "ok" }>["mode"];
@@ -50,8 +52,11 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
   const [choices, setChoices] = useState<Record<string, string>>({});
   const [report, setReport] = useState<string | null>(null);
   const [warnings, setWarnings] = useState<string[]>([]);
+  const [blocking, setBlocking] = useState<string[]>([]);
   const [copyLabel, setCopyLabel] = useState("複製給 AI");
   const [pending, startTransition] = useTransition();
+  // 連續改變勾選時只採用最後一次的結果
+  const request = useRef(0);
 
   if (step === "input") {
     return (
@@ -123,8 +128,9 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
                   setChoices({});
                   setReport(r.report);
                   setWarnings(r.warnings);
+                  setBlocking(r.blocking);
                   setEntries(r.entries);
-                  setSelected(new Set(r.entries.filter((e) => e.defaultSelected && e.disabled === null).map((e) => e.key)));
+                  setSelected(new Set(r.selected));
                   setBaseVersion(r.baseVersion);
                   setMode(r.mode);
                   setOpen(null);
@@ -183,26 +189,30 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
   const count = selected.size;
   const removing = removals.filter((e) => selected.has(e.key)).length;
   const undecided = entries.filter((e) => e.match && e.match.choice === null && selected.has(e.key)).length;
-  // 可能重複：以選擇重新計算差異，保留其他項目的勾選
-  function choose(key: string, value: string) {
-    const next = { ...choices, [key]: value };
+  // 勾選或可能重複的選擇改變時，伺服器以同一份勾選重新計算差異（新出現的項目用預設勾選）
+  function recompute(nextSelected: Set<string>, nextChoices: Record<string, string>) {
+    const id = (request.current += 1);
+    const known = entries.map((e) => e.key);
+    setSelected(nextSelected);
     startTransition(async () => {
-      const r = await previewTripFileAction({ tripId, text, choices: next });
+      const r = await previewTripFileAction({ tripId, text, choices: nextChoices, selected: [...nextSelected], known });
+      if (id !== request.current) return;
       if (r.state !== "ok") {
         setResult({ ok: false, message: r.state === "invalid" ? (r.issues[0] ?? "檔案內容不正確") : r.message });
         return;
       }
-      const before = new Set(entries.map((e) => e.key));
-      setChoices(next);
+      setChoices(nextChoices);
       setReport(r.report);
       setWarnings(r.warnings);
+      setBlocking(r.blocking);
       setEntries(r.entries);
-      setSelected((s) => new Set(r.entries.filter((e) => e.disabled === null && (before.has(e.key) ? s.has(e.key) : e.defaultSelected)).map((e) => e.key)));
+      setSelected(new Set(r.selected));
       setBaseVersion(r.baseVersion);
       setMode(r.mode);
       setResult(null);
     });
   }
+  const choose = (key: string, value: string) => recompute(selected, { ...choices, [key]: value });
   // 勾選了刪除時，送出前再確認一次
   const stale = warnings.find((w) => w.includes("版"));
   function apply() {
@@ -213,13 +223,12 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
       if (r.ok) setStep("done");
     });
   }
-  const toggle = (key: string, on: boolean) =>
-    setSelected((s) => {
-      const next = new Set(s);
-      if (on) next.add(key);
-      else next.delete(key);
-      return next;
-    });
+  const toggle = (key: string, on: boolean) => {
+    const next = new Set(selected);
+    if (on) next.add(key);
+    else next.delete(key);
+    recompute(next, choices);
+  };
 
   return (
     <main className="screen wide trip-file">
@@ -251,7 +260,8 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
                           <button className="ghost diff-open" type="button" aria-current={open === e.key ? "true" : undefined} onClick={() => setOpen(e.key)}>
                             <span className="row-name">{titleOf(e)}</span>
                             <span className={e.action === "remove" || e.disabled || (e.match && e.match.choice === null) ? "row-meta risk" : "row-meta"}>
-                              {e.aiFilled ? <span className="tag">AI 填寫</span> : null} {e.disabled ?? (e.match?.choice === null ? "可能重複" : ACTION_LABELS[e.action])}
+                              {e.aiFilled ? <span className="tag">AI 填寫</span> : null}{" "}
+                              {e.disabled ?? (e.match?.choice === null ? "可能重複" : e.duplicateOf ? "重複" : ACTION_LABELS[e.action])}
                             </span>
                           </button>
                         </div>
@@ -265,6 +275,10 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
           {result && !result.ok ? (
             <p role="status" className="error">
               {result.message}
+            </p>
+          ) : blocking.length > 0 ? (
+            <p role="status" className="error">
+              {blocking[0]}
             </p>
           ) : undecided > 0 ? (
             <p role="status" className="error">
@@ -285,7 +299,7 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
               key="apply"
               className="primary"
               type="button"
-              disabled={pending || count === 0 || undecided > 0}
+              disabled={pending || count === 0 || undecided > 0 || blocking.length > 0}
               onClick={apply}
             >
               {pending ? "套用中…" : mode === "proposal" ? `送出提案（${count} 項）` : `套用 ${count} 項`}

@@ -9,6 +9,7 @@ import type { TripBaselineData } from "@atps/schemas";
 // 決策 0013 B：航班（預訂與旅行基線）從起飛前的緩衝（預設 120 分鐘，可在每筆航班預訂修改）開始成為「報到」固定活動：
 // - 離開的航班（起飛日是行程最後一天、降落日晚於行程結束日，或沒有降落時間）：報到到當天 23:59，之後不排任何地點
 // - 行程中的航班：報到到降落為止（跨日時分成兩段），降落後可以繼續排
+// - 航班可關聯地點（機場）：機場是另一次造訪，報到仍列出；機場造訪接報到時不加交通與緩衝（五日 YAML 報告修正）
 
 export const BOOKING_KINDS = ["flight", "lodging", "restaurant", "ticket", "transport", "other"] as const;
 export type BookingKind = (typeof BOOKING_KINDS)[number];
@@ -60,6 +61,8 @@ export interface FlightInput {
   departs: string;
   arrives: string | null;
   buffer: number;
+  // 五日 YAML 報告修正：航班預訂關聯的地點（機場）
+  itemId?: string | null;
 }
 
 export interface FlightSegment {
@@ -71,6 +74,8 @@ export interface FlightSegment {
   leaving: boolean;
   departs: string;
   buffer: number;
+  // 關聯的地點（機場）：機場造訪接報到時不加交通與緩衝
+  itemId: string | null;
 }
 
 // 航班的報到與飛行時段（行程時區）。endDate 為行程結束日（沒有時只依降落時間判斷是否離開）
@@ -79,7 +84,7 @@ export function flightSegments(flight: FlightInput, tripTimezone: string, endDat
   const arr = flight.arrives ? bookingLocal(flight.arrives, tripTimezone) : null;
   const checkIn = toHhmm(Math.max(toMin(dep.time) - flight.buffer, 0));
   const leaving = arr === null || (endDate !== undefined && (dep.date >= endDate || arr.date > endDate));
-  const base = { departs: dep.time, buffer: flight.buffer, leaving };
+  const base = { departs: dep.time, buffer: flight.buffer, leaving, itemId: flight.itemId ?? null };
   const name = `${flight.title} 報到（${dep.time} 起飛）`;
   if (leaving) return [{ ...base, name, date: dep.date, start: checkIn, end: DAY_LAST }];
   if (arr.date === dep.date) return [{ ...base, name, date: dep.date, start: checkIn, end: arr.time > checkIn ? arr.time : dep.time }];
@@ -89,7 +94,7 @@ export function flightSegments(flight: FlightInput, tripTimezone: string, endDat
   ];
 }
 
-const bookingFlight = (b: BookingConstraint): FlightInput => ({ title: b.title, departs: b.starts_at, arrives: b.ends_at, buffer: b.buffer_minutes ?? FLIGHT_BUFFER_MINUTES });
+const bookingFlight = (b: BookingConstraint): FlightInput => ({ title: b.title, departs: b.starts_at, arrives: b.ends_at, buffer: b.buffer_minutes ?? FLIGHT_BUFFER_MINUTES, itemId: b.item_id });
 
 // 行程中所有航班的時段：航班預訂，加上沒有對應預訂（起飛時間不同）的旅行基線航班
 export function tripFlightSegments(baseline: TripBaselineData, bookings: readonly BookingConstraint[]): FlightSegment[] {
@@ -110,8 +115,8 @@ export function bookingFixedActivities(
   for (const b of bookings) {
     if (b.kind === "lodging") continue;
     if (b.kind === "flight") {
+      // 航班關聯的地點（機場）是另一次造訪，不代表報到：報到一律列出
       for (const seg of flightSegments(bookingFlight(b), tripTimezone, options.endDate)) {
-        if (b.item_id && scheduledOn?.(b.item_id) === seg.date) continue;
         out.push({ name: seg.name, area: b.location ? b.location.slice(0, AREA_MAX) : null, date: seg.date, start: seg.start, end: seg.end, paid: true });
       }
       continue;
@@ -174,6 +179,12 @@ export function withBookings(
     flights: [...baseline.flights, ...flights],
     lodgings: [...baseline.lodgings, ...lodgings],
   };
+}
+
+// 航班報到與抵達的固定活動 → 關聯的地點（機場）；沒有關聯時為 null（checkDay 與排程用）
+export function flightPlaces(baseline: TripBaselineData, bookings: readonly BookingConstraint[]): (date: string, name: string) => string | null {
+  const segments = tripFlightSegments(baseline, bookings);
+  return (date, name) => segments.find((s) => s.date === date && s.name === name)?.itemId ?? null;
 }
 
 // 某一天（行程時區）的預訂：開始或結束在這一天；依開始時間排序
