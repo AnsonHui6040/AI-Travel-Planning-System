@@ -1,5 +1,6 @@
 import { diffTripFile, exportTripFile, type FileState } from "@atps/core";
 import { describe, expect, it } from "vitest";
+import { Document, parse } from "yaml";
 import { describeIssue, parseTripFileText, stringifyTripFile, TRIP_FILE_HEADER } from "./trip-file-text";
 
 // 決策 0012：YAML 文字。匯出附規則與給 AI 的說明；匯入時拒絕不安全的 YAML，錯誤指出行與欄位
@@ -86,13 +87,65 @@ describe("匯入的 YAML 是外部資料", () => {
     expect(parsed.issues[0]?.field).toBe("places 第 1 筆 的 maps_url");
   });
 
-  it("錨點與別名、自訂標籤、多份文件、太大的檔案都拒絕", () => {
-    const alias = `${good()}\nextra: &a [1]\nmore: *a\n`;
-    expect(parseTripFileText(alias)).toMatchObject({ ok: false, issues: [{ message: expect.stringContaining("錨點") }] });
+  it("自訂標籤、多份文件、太大的檔案、過多的別名都拒絕", () => {
     const tag = good().replace('name: "yes"', 'name: !!binary aGVsbG8=');
     expect(parseTripFileText(tag)).toMatchObject({ ok: false, issues: [{ message: expect.stringContaining("標籤") }] });
     expect(parseTripFileText(`${good()}\n---\nversion: 1\n`)).toMatchObject({ ok: false, issues: [{ message: expect.stringContaining("一份文件") }] });
     expect(parseTripFileText(`# ${"x".repeat(200_001)}`)).toMatchObject({ ok: false, issues: [{ message: expect.stringContaining("太大") }] });
+    const levels = ["a", "b", "c", "d", "e", "f"];
+    const bomb = levels.map((k, i) => (i === 0 ? `${k}: &${k} ["x","x","x","x","x","x","x","x"]` : `${k}: &${k} [${Array(8).fill(`*${levels[i - 1]}`).join(",")}]`)).join("\n");
+    expect(parseTripFileText(`${good()}\n${bomb}\n`)).toMatchObject({ ok: false, issues: [{ message: expect.stringContaining("別名") }] });
+  });
+
+  // 2026-12-01：對話 AI 以序列化工具產生錨點與別名，匯入失敗。合法的 YAML 一律展開後再驗證
+  it("錨點、別名與合併鍵展開後匯入（序列化工具自動產生）", () => {
+    const obj = parse(good()) as { places: Array<Record<string, unknown> & { opening_hours: Array<{ days: string[]; open: string; close: string }> }> };
+    const first = obj.places[0];
+    if (!first) throw new Error("沒有地點");
+    const shared = first.opening_hours[0]?.days ?? [];
+    obj.places.push({ ...first, id: undefined, name: "新的地點", opening_hours: [{ days: shared, open: "10:00", close: "18:00" }] });
+    delete obj.places[1]?.id;
+    const aliased = new Document(obj, { version: "1.2" }).toString({ lineWidth: 0 });
+    expect(aliased).toMatch(/&\w+/);
+    expect(aliased).toMatch(/\*\w+/);
+    const parsed = parseTripFileText(aliased);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.file.places[1]?.opening_hours?.[0]).toMatchObject({ days: ["mon"], open: "10:00" });
+
+    const merged = good().replace('    reservation: "none"', '    <<: {reservation: "none"}');
+    expect(parseTripFileText(merged).ok).toBe(true);
+  });
+
+  it("網址中的 & 與 * 是文字，不當作錨點與別名", () => {
+    const url = "https://www.google.com/maps/search/?api=1&query=Senso-ji*Tokyo";
+    for (const value of [url, `"${url}"`]) {
+      const parsed = parseTripFileText(good().replace('"https://maps.app.goo.gl/AbCdEf123"', value));
+      expect(parsed.ok).toBe(true);
+      if (parsed.ok) expect(parsed.file.places[0]?.maps_url).toBe(url);
+    }
+  });
+
+  it("沒有引號的 id 與日期照原文讀取（不變成數字、不去掉開頭的 0）", () => {
+    const digits: FileState = {
+      ...state,
+      places: state.places.map((p) => ({ ...p, id: "01234567-0000-4000-8000-000000000001" })),
+      days: state.days.map((d) => ({ ...d, placements: d.placements.map((pl) => ({ ...pl, itemId: "01234567-0000-4000-8000-000000000001" })) })),
+    };
+    const text = stringifyTripFile(exportTripFile(digits)).replaceAll('"01234567"', "01234567").replaceAll('"2026-12-10"', "2026-12-10");
+    expect(text).toContain("id: 01234567");
+    const parsed = parseTripFileText(text);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.file.places[0]?.id).toBe("01234567");
+    expect(parsed.file.days?.[0]?.places).toEqual(["01234567"]);
+    expect(diffTripFile(digits, parsed.file, { today: "2026-12-01", role: "owner" })).toEqual({ ok: true, entries: [] });
+  });
+
+  it("對話 AI 加上的程式碼圍欄與前後說明會去掉", () => {
+    const wrapped = `以下是修改後的檔案：\n\n\`\`\`yaml\n${good()}\`\`\`\n\n已補上營業時間。`;
+    const parsed = parseTripFileText(wrapped);
+    expect(parsed.ok).toBe(true);
   });
 
   it("YAML 格式錯誤：指出行號", () => {

@@ -1,7 +1,7 @@
 // 決策 0012：設定檔格式說明（格式說明頁）與「複製給 AI」的指令。內容與檔案開頭的註解（trip-file-text.ts）一致
 
 export const AI_PROMPT =
-  "以下是我的旅行行程設定檔。請依我的要求修改，查到的資料填 source（來源網址）與 checked（查詢日期 YYYY-MM-DD），只回傳完整 YAML。\n我的要求：\n\n";
+  "以下是我的旅行行程設定檔。請依我的要求修改，查到的資料填 source（來源網址）與 checked（查詢日期 YYYY-MM-DD），只回傳完整 YAML（不要加 ``` 或說明文字，不要用錨點與別名）。\n我的要求：\n\n";
 
 export const GUIDE_SECTIONS: ReadonlyArray<{ key: string; label: string; fields: string; edit: string }> = [
   { key: "trip", label: "行程", fields: "name、destination、start_date、end_date、timezone", edit: "可改" },
@@ -25,4 +25,8 @@ export const GUIDE_RULES: ReadonlyArray<string> = [
   "查到的資料填 source 與 checked，App 標示「AI 填寫」",
   "maps_url 只接受 https 的 Google Maps 連結",
   "檔案不含預約碼；匯入時保留原本的預約碼",
+  "只用基本 YAML：不要用錨點與別名（& 與 *）、合併鍵、標籤",
+  "文字一律加雙引號；只有 version、stay_minutes 是數字",
+  "只改要求的部分；查不到的資料寫 null，不要編造",
+  "只輸出 YAML，不要加 ``` 或說明文字",
 ];
