@@ -16,6 +16,7 @@ const booking = {
   confirmation_code: "ZX9QK2",
   note: null,
   item_id: null,
+  buffer_minutes: null,
   created_by: id,
   created_at: at,
   updated_at: at,
@@ -29,6 +30,10 @@ describe("預訂與清單 row schema", () => {
   it("預訂：六種類型、標題 1–80 字、預約碼最多 60 字、結束不早於開始", () => {
     expect(bookingRow.safeParse(booking).success).toBe(true);
     expect(bookingRow.safeParse({ ...booking, kind: "boat" }).success).toBe(false);
+    // 決策 0013 B：只有航班可以填寫報到緩衝，0–600 分鐘
+    expect(bookingRow.safeParse({ ...booking, kind: "flight", buffer_minutes: 90 }).success).toBe(true);
+    expect(bookingRow.safeParse({ ...booking, kind: "restaurant", buffer_minutes: 90 }).success).toBe(false);
+    expect(bookingRow.safeParse({ ...booking, kind: "flight", buffer_minutes: 601 }).success).toBe(false);
     expect(bookingRow.safeParse({ ...booking, title: "" }).success).toBe(false);
     expect(bookingRow.safeParse({ ...booking, title: "長".repeat(81) }).success).toBe(false);
     expect(bookingRow.safeParse({ ...booking, confirmation_code: "A".repeat(61) }).success).toBe(false);

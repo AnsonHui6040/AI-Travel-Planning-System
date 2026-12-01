@@ -63,11 +63,11 @@ describe("bookingFixedActivities", () => {
     });
   });
 
-  it("跨日的航班分成出發日與抵達日兩段，中間的日期不佔用", () => {
+  it("跨日的航班分成出發日（起飛前 120 分鐘報到）與抵達日兩段，中間的日期不佔用", () => {
     const red = booking({ kind: "flight", title: "紅眼航班", starts_at: "2027-01-10T23:00:00+09:00", ends_at: "2027-01-12T06:00:00+09:00", location: null });
     expect(bookingFixedActivities([red], "Asia/Tokyo")).toEqual([
-      { name: "紅眼航班", area: null, date: "2027-01-10", start: "23:00", end: "23:59", paid: true },
-      { name: "紅眼航班", area: null, date: "2027-01-12", start: "00:00", end: "06:00", paid: true },
+      { name: "紅眼航班 報到（23:00 起飛）", area: null, date: "2027-01-10", start: "21:00", end: "23:59", paid: true },
+      { name: "紅眼航班（06:00 抵達）", area: null, date: "2027-01-12", start: "00:00", end: "06:00", paid: true },
     ]);
   });
 
@@ -88,15 +88,76 @@ describe("bookingFixedActivities", () => {
   });
 });
 
+describe("航班緩衝（決策 0013 B）", () => {
+  const flight = (over: Partial<BookingConstraint> = {}) =>
+    booking({ id: "f1", kind: "flight", title: "BR197", location: null, starts_at: "2027-01-11T15:00:00+09:00", ends_at: "2027-01-11T16:30:00+09:00", ...over });
+
+  it("行程中的航班：起飛前 120 分鐘開始報到，到降落為止；降落後可以繼續排", () => {
+    expect(bookingFixedActivities([flight()], "Asia/Tokyo", undefined, { endDate: "2027-01-12" })).toEqual([
+      { name: "BR197 報到（15:00 起飛）", area: null, date: "2027-01-11", start: "13:00", end: "16:30", paid: true },
+    ]);
+  });
+
+  it("每筆航班預訂可以修改緩衝（國內線 60 分鐘）", () => {
+    expect(bookingFixedActivities([flight({ buffer_minutes: 60 })], "Asia/Tokyo", undefined, { endDate: "2027-01-12" })[0]).toMatchObject({ start: "14:00" });
+  });
+
+  it("離開的航班（最後一天、降落日晚於結束日或沒有降落時間）：報到之後到當天結束都不排", () => {
+    const last = flight({ starts_at: "2027-01-12T15:00:00+09:00", ends_at: "2027-01-12T17:30:00+08:00" });
+    expect(bookingFixedActivities([last], "Asia/Tokyo", undefined, { endDate: "2027-01-12" })).toEqual([
+      { name: "BR197 報到（15:00 起飛）", area: null, date: "2027-01-12", start: "13:00", end: "23:59", paid: true },
+    ]);
+    const noLanding = flight({ ends_at: null });
+    expect(bookingFixedActivities([noLanding], "Asia/Tokyo", undefined, { endDate: "2027-01-12" })[0]).toMatchObject({ start: "13:00", end: "23:59" });
+  });
+
+  it("旅行基線的航班也以 120 分鐘緩衝成為固定活動；與預訂相同的航班以預訂的緩衝為準", () => {
+    const merged = withBookings({ ...baseline, flights: [{ label: "回程", departs_at: "2027-01-12T15:00:00+09:00", arrives_at: "2027-01-12T17:30:00+08:00" }] }, []);
+    expect(merged.fixed_activities.filter((a) => a.date === "2027-01-12")).toEqual([
+      { name: "回程 報到（15:00 起飛）", area: null, date: "2027-01-12", start: "13:00", end: "23:59", paid: true },
+    ]);
+    const same = withBookings(
+      { ...baseline, flights: [{ label: "回程", departs_at: "2027-01-12T15:00:00+09:00", arrives_at: "2027-01-12T17:30:00+08:00" }] },
+      [flight({ title: "回程 BR197", starts_at: "2027-01-12T15:00:00+09:00", ends_at: "2027-01-12T17:30:00+08:00", buffer_minutes: 90 })],
+    );
+    expect(same.fixed_activities.filter((a) => a.date === "2027-01-12").map((a) => `${a.start} ${a.name}`)).toEqual(["13:30 回程 BR197 報到（15:00 起飛）"]);
+  });
+
+  it("草案不在離開的航班之後排入項目，並在報到前留下交通與緩衝", () => {
+    const merged = withBookings({ ...baseline, flights: [] }, [flight({ starts_at: "2027-01-12T15:00:00+09:00", ends_at: "2027-01-12T17:30:00+08:00" })]);
+    const items: FeasibilityItem[] = ["A", "B", "C", "D", "E"].map((n, k) => ({
+      id: `i${k}`,
+      name_zh: n,
+      type: "attraction",
+      suggested_stay_minutes: 120,
+      priority: 3,
+      candidate_role: "primary",
+      verification_status: "verified",
+      zone_id: null,
+      score_time_slot_dependency: 3,
+      availability: [],
+      reservation_requirement: "none",
+      weather_dependency: "low",
+    }));
+    const plan = planFeasibleDays({ baseline: merged, items, segment: () => null, dates: ["2027-01-12"] });
+    const day = plan.days[0];
+    const placed = day?.entries.filter((e) => e.kind === "item") ?? [];
+    expect(placed.every((e) => e.end <= "12:15")).toBe(true);
+    expect(plan.issues.filter((i) => i.blocking)).toEqual([]);
+    expect(plan.issues.some((i) => i.check === "first_last_train")).toBe(false);
+  });
+});
+
 describe("withBookings", () => {
   it("把預訂併入固定活動、航班與住宿，基線原有的資料保留", () => {
     const hotel = booking({ id: "b2", kind: "lodging", title: "新宿飯店", starts_at: "2027-01-10T15:00:00+09:00", ends_at: "2027-01-12T11:00:00+09:00", location: "新宿" });
     const flight = booking({ id: "b3", kind: "flight", title: "回程 BR197", starts_at: "2027-01-12T14:00:00+09:00", ends_at: "2027-01-12T17:00:00+08:00", location: null });
     const merged = withBookings(baseline, [booking(), hotel, flight]);
     expect(merged.fixed_activities.map((a) => `${a.date} ${a.start} ${a.name}`)).toEqual([
+      "2027-01-10 07:00 去程 報到（09:00 起飛）",
       "2027-01-10 19:00 壽司晚餐",
       "2027-01-11 19:00 晚餐（已付款）",
-      "2027-01-12 14:00 回程 BR197",
+      "2027-01-12 12:00 回程 BR197 報到（14:00 起飛）",
     ]);
     expect(merged.lodgings).toEqual([{ name: "新宿飯店", area: "新宿", check_in: "2027-01-10", check_out: "2027-01-12", check_in_time: "15:00" }]);
     expect(merged.flights.map((f) => f.label)).toEqual(["去程", "回程 BR197"]);
@@ -112,8 +173,9 @@ describe("withBookings", () => {
     expect(merged.fixed_activities.filter((a) => a.date === "2027-01-11")).toHaveLength(1);
   });
 
-  it("沒有預訂時回傳原本的基線", () => {
-    expect(withBookings(baseline, [])).toBe(baseline);
+  it("沒有預訂也沒有航班時回傳原本的基線", () => {
+    const noFlights = { ...baseline, flights: [] };
+    expect(withBookings(noFlights, [])).toBe(noFlights);
   });
 });
 
@@ -152,7 +214,7 @@ describe("可行性：預訂是固定活動", () => {
     const merged = withBookings(baseline, [booking({ starts_at: "2027-01-10T09:00:00+09:00", ends_at: "2027-01-10T18:00:00+09:00", title: "一日遊" })]);
     const plan = planFeasibleDays({ baseline: merged, items: [item({ id: "a", type: "attraction", reservation_requirement: "none", suggested_stay_minutes: 60 })], segment: () => null, dates: ["2027-01-10"] });
     const day = plan.days[0];
-    expect(day?.entries.find((e) => e.kind === "fixed")).toMatchObject({ name: "一日遊", start: "09:00", end: "18:00" });
+    expect(day?.entries.find((e) => e.kind === "fixed" && e.name === "一日遊")).toMatchObject({ start: "09:00", end: "18:00" });
     const placed = day?.entries.find((e) => e.kind === "item");
     if (placed) expect(placed.start >= "18:45" || placed.end <= "08:15").toBe(true);
   });

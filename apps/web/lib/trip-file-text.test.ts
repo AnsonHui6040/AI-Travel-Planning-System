@@ -142,6 +142,18 @@ describe("匯入的 YAML 是外部資料", () => {
     expect(diffTripFile(digits, parsed.file, { today: "2026-12-01", role: "owner" })).toEqual({ ok: true, entries: [] });
   });
 
+  it("數字欄位（version、stay_minutes、buffer_minutes）沒有引號時是數字", () => {
+    const withFlight: FileState = {
+      ...state,
+      bookings: [{ id: "f1000000-0000-4000-8000-000000000001", kind: "flight", title: "BR197", starts_at: "2026-12-10T06:00:00.000Z", ends_at: null, timezone: "Asia/Tokyo", location: null, note: null, item_id: null, buffer_minutes: null }],
+    };
+    const text = stringifyTripFile(exportTripFile(withFlight)).replace("buffer_minutes: null", "buffer_minutes: 60");
+    const parsed = parseTripFileText(text);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.file.bookings[0]?.buffer_minutes).toBe(60);
+  });
+
   it("對話 AI 加上的程式碼圍欄與前後說明會去掉", () => {
     const wrapped = `以下是修改後的檔案：\n\n\`\`\`yaml\n${good()}\`\`\`\n\n已補上營業時間。`;
     const parsed = parseTripFileText(wrapped);

@@ -84,8 +84,9 @@ describe("出發時間", () => {
         placements: [
           { itemId: A, start: "10:00", end: "11:00" },
           // 11:30 開始會與 12:00 的固定活動重疊：排到固定活動之後
-          { itemId: B, start: "13:00", end: "14:00" },
-          { itemId: C, start: "14:30", end: "15:30" },
+          // 決策 0013 B：固定活動前後留下交通與 15 分鐘緩衝（與 checkDay 相同）
+          { itemId: B, start: "13:45", end: "14:45" },
+          { itemId: C, start: "15:15", end: "16:15" },
         ],
         removed: [],
         added: [],
@@ -117,8 +118,8 @@ describe("依地區排序", () => {
     const s = planArrange(d, { date: "2026-12-01", start: null, byArea: true });
     expect(s.ok && s.batch.placements).toEqual([
       { itemId: A, start: "09:00", end: "10:00" },
-      { itemId: C, start: "10:30", end: "11:30" },
-      { itemId: B, start: "13:00", end: "14:00" },
+      { itemId: C, start: "13:45", end: "14:45" },
+      { itemId: B, start: "15:15", end: "16:15" },
     ]);
   });
 });

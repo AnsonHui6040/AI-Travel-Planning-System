@@ -20,11 +20,14 @@ export const bookingRow = z
     confirmation_code: text(BOOKING_LIMITS.code).nullable(),
     note: text(BOOKING_LIMITS.note).nullable(),
     item_id: uuid.nullable(),
+    // 決策 0013 B：航班起飛前的報到緩衝（分鐘）；null 為預設 120，只有航班可以填寫
+    buffer_minutes: z.int().min(0).max(600).nullable(),
     created_by: uuid,
     created_at: offsetDateTime,
     updated_at: offsetDateTime,
   })
-  .refine((b) => b.ends_at === null || Date.parse(b.ends_at) >= Date.parse(b.starts_at), "結束不可早於開始");
+  .refine((b) => b.ends_at === null || Date.parse(b.ends_at) >= Date.parse(b.starts_at), "結束不可早於開始")
+  .refine((b) => b.buffer_minutes === null || b.kind === "flight", "只有航班可以填寫報到緩衝");
 
 export const checklistRow = z.strictObject({
   id: uuid,

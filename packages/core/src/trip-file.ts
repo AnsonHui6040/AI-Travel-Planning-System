@@ -15,8 +15,10 @@ import {
   type UserItemFields,
 } from "@atps/schemas";
 import { checkBaseline } from "./baseline";
-import { bookingLocal, withBookings, type BookingConstraint, type BookingKind } from "./bookings";
+import { bookingLocal, tripFlightSegments, withBookings, type BookingConstraint, type BookingKind } from "./bookings";
+import { FIXED_ACTIVITY_BUFFER_MINUTES } from "./feasibility";
 import type { Placement } from "./item-edit";
+import { DEFAULT_TRAVEL_MINUTES } from "./schedule";
 import { matchPlace, normalizeName, normalizeText, splitVisitNote, type Coords, type MatchCandidate } from "./place-match";
 import { zonedTime, type DayStatus, type TripStatus } from "./states";
 
@@ -110,6 +112,8 @@ export interface FileIssue {
   path: Array<string | number>;
   message: string;
   code: FileIssueCode;
+  // 決策 0013 C：App 計算的數字（驗證報告交給對話 AI）
+  detail?: OverflowDetail & { date: string };
 }
 
 // ---------- id ----------
@@ -218,6 +222,8 @@ export function exportTripFile(state: FileState): TripFileData {
       location: bk.location,
       note: bk.note,
       place: bk.item_id ? (placeIds.get(placeOfRow.get(bk.item_id) ?? bk.item_id) ?? null) : null,
+      // 決策 0013 B：航班起飛前的緩衝（null 為預設 120 分鐘）
+      ...(bk.kind === "flight" ? { buffer_minutes: bk.buffer_minutes ?? null } : {}),
     })),
     places: state.places.map((p) => exportPlace(p, placeIds.get(p.id) ?? "")),
     days: state.days.map((d) => ({
@@ -310,6 +316,7 @@ export const FIELD_LABELS: Record<string, string> = {
   timezone: "時區",
   location: "地點",
   place: "關聯地點",
+  buffer_minutes: "報到緩衝（分鐘）",
   places: "地點順序",
   items: "項目",
 };
@@ -358,7 +365,7 @@ function fieldDiffs<T extends Record<string, unknown>>(current: T, incoming: Par
 }
 
 const PLACE_FIELDS = ["name", "type", "maps_url", "place_id", "address", "stay_minutes", "opening_hours", "area", "reservation", "note", "source", "checked"] as const;
-const BOOKING_FIELDS = ["kind", "title", "start", "end", "timezone", "location", "note", "place"] as const;
+const BOOKING_FIELDS = ["kind", "title", "start", "end", "timezone", "location", "note", "place", "buffer_minutes"] as const;
 
 const datesBetween = (start: string, end: string): string[] => {
   const out: string[] = [];
@@ -707,6 +714,14 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
 
 // ---------- 每日的時間 ----------
 
+// 固定活動（基線、預訂與航班報到）。leaving：離開的航班，報到之後當天不排任何地點
+export interface FixedSlot {
+  name: string;
+  start: string;
+  end: string;
+  leaving?: boolean;
+}
+
 interface DayInput {
   date: string;
   order: string[];
@@ -715,24 +730,39 @@ interface DayInput {
   current: Placement[];
   stayOf: (itemId: string) => number;
   stayChanged: (itemId: string) => boolean;
-  fixed: Array<{ name: string; start: string; end: string }>;
+  fixed: FixedSlot[];
   // 有關聯預訂的項目：時間由預訂決定，不移動
   pinned: Map<string, { start: string; end: string }>;
   gap: (from: string, to: string) => number;
 }
 
+// 排不下的地點：App 計算的到達、離開、與前一站的交通、超出的分鐘數與擋住它的固定活動（決策 0013 C 的驗證報告）
+export interface OverflowDetail {
+  itemId: string;
+  reason: "flight" | "day_end";
+  arrive: string;
+  leave: string;
+  travel: number;
+  over: number;
+  next: { name: string; start: string } | null;
+}
+
+// 固定活動前後留下的交通與緩衝（與 checkDay 的 fixed_buffer 相同）
+export const FIXED_GAP_MINUTES = DEFAULT_TRAVEL_MINUTES + FIXED_ACTIVITY_BUFFER_MINUTES;
+
+const clockOf = (m: number) => (m >= 24 * 60 ? `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}` : toHhmm(m));
+
 // 從第一個不同的位置開始依「開始時間＋停留＋交通」推算（交通為 legGapMinutes，含 withBuffer 的緩衝），之前的項目保留原本時間。
-// 固定活動與預訂不移動：重疊時排到其後（與 shiftDay 相同）；有關聯預訂的項目固定在預訂時間，後面的項目接在它之後
-export function dayPlacements(input: DayInput): { placements: Placement[]; overflow: string[] } {
+// 固定活動與預訂不移動：重疊或不足交通加 15 分鐘緩衝時排到其後；有關聯預訂的項目固定在預訂時間，後面的項目接在它之後。
+// 決策 0013 B：離開的航班報到之後不排任何地點，排不下的地點列出，不往後推
+export function dayPlacements(input: DayInput): { placements: Placement[]; overflow: string[]; details: OverflowDetail[] } {
   let first = input.order.findIndex((id, k) => input.current[k]?.itemId !== id || input.stayChanged(id));
   if (first < 0) first = input.order.length;
   if (input.order.length > 0 && input.current[0]?.start !== input.start) first = 0;
-  const fixed = [
-    ...input.fixed,
-    ...[...input.pinned.entries()].filter(([id]) => input.order.includes(id)).map(([id, p]) => ({ name: id, start: p.start, end: p.end })),
-  ];
+  const pinnedSlots = [...input.pinned.entries()].filter(([id]) => input.order.includes(id)).map(([id, p]) => ({ id, start: p.start, end: p.end }));
   const placements: Placement[] = [];
   const overflow: string[] = [];
+  const details: OverflowDetail[] = [];
   let previous: Placement | null = null;
   input.order.forEach((itemId, k) => {
     const pin = input.pinned.get(itemId);
@@ -741,20 +771,42 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
     if (pin) placement = { itemId, ...pin };
     else if (kept) placement = { itemId, start: kept.start, end: kept.end };
     else {
-      let start = previous ? toMin(previous.end) + input.gap(previous.itemId, itemId) : toMin(input.start);
+      const travel = previous ? input.gap(previous.itemId, itemId) : 0;
+      let start = previous ? toMin(previous.end) + travel : toMin(input.start);
       const stay = input.stayOf(itemId);
-      for (let changed = true; changed; ) {
+      let blocked: FixedSlot | null = null;
+      for (let changed = true; changed && !blocked; ) {
         changed = false;
-        for (const f of fixed) {
-          if (f.name === itemId) continue;
-          if (start < toMin(f.end) && start + stay > toMin(f.start)) {
-            start = toMin(f.end);
+        for (const f of input.fixed) {
+          if (start < toMin(f.end) + FIXED_GAP_MINUTES && start + stay + FIXED_GAP_MINUTES > toMin(f.start)) {
+            if (f.leaving || toMin(f.end) >= LAST_MINUTE) {
+              blocked = f;
+              break;
+            }
+            start = toMin(f.end) + FIXED_GAP_MINUTES;
+            changed = true;
+          }
+        }
+        for (const p of pinnedSlots) {
+          if (p.id === itemId) continue;
+          if (start < toMin(p.end) && start + stay > toMin(p.start)) {
+            start = toMin(p.end);
             changed = true;
           }
         }
       }
-      if (start + stay > LAST_MINUTE) {
+      if (blocked || start + stay > LAST_MINUTE) {
+        const next = blocked ?? [...input.fixed].filter((f) => toMin(f.start) >= start).sort((a, b) => a.start.localeCompare(b.start))[0] ?? null;
         overflow.push(itemId);
+        details.push({
+          itemId,
+          reason: blocked?.leaving ? "flight" : "day_end",
+          arrive: clockOf(start),
+          leave: clockOf(start + stay),
+          travel,
+          over: blocked ? start + stay + FIXED_GAP_MINUTES - toMin(blocked.start) : start + stay - LAST_MINUTE,
+          next: next ? { name: next.name, start: next.start } : null,
+        });
         return;
       }
       placement = { itemId, start: toHhmm(start), end: toHhmm(start + stay) };
@@ -762,7 +814,7 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
     placements.push(placement);
     previous = placement;
   });
-  return { placements: placements.sort((a, b) => a.start.localeCompare(b.start)), overflow };
+  return { placements: placements.sort((a, b) => a.start.localeCompare(b.start)), overflow, details };
 }
 
 // 有關聯預訂、且預訂在這一天的地點：時間由預訂決定（不移動）。沒有結束時間時以停留推算
@@ -786,11 +838,12 @@ export function pinnedByBookings(
   return pinned;
 }
 
-// 一天的固定活動（基線的固定活動與預訂）
-export function fixedOn(baseline: TripBaselineData, bookings: readonly BookingConstraint[], date: string): Array<{ name: string; start: string; end: string }> {
-  return withBookings(baseline, bookings, () => null)
+// 一天的固定活動（基線的固定活動、預訂與航班報到）。pinned：已由關聯地點代表的預訂（地點排在這一天）不重複列出
+export function fixedOn(baseline: TripBaselineData, bookings: readonly BookingConstraint[], date: string, pinned: ReadonlySet<string> = new Set()): FixedSlot[] {
+  const leaving = tripFlightSegments(baseline, bookings).filter((f) => f.date === date && f.leaving);
+  return withBookings(baseline, bookings, (itemId) => (pinned.has(itemId) ? date : null))
     .fixed_activities.filter((a) => a.date === date)
-    .map((a) => ({ name: a.name, start: a.start, end: a.end ?? a.start }));
+    .map((a) => ({ name: a.name, start: a.start, end: a.end ?? a.start, ...(leaving.some((f) => f.name === a.name && f.start === a.start) ? { leaving: true } : {}) }));
 }
 
 // ---------- 套用計畫（也用於差異畫面的每日時間） ----------
@@ -826,6 +879,7 @@ export interface BookingWrite {
   location: string | null;
   note: string | null;
   item_id: string | null;
+  buffer_minutes?: number | null;
 }
 
 export type PlanResult = { ok: true; plan: ApplyPlan } | { ok: false; issues: FileIssue[] };
@@ -1023,6 +1077,7 @@ export function planTripFileApply(
       location: b.location !== undefined ? b.location : (current?.location ?? null),
       note: b.note !== undefined ? b.note : (current?.note ?? null),
       item_id: b.place !== undefined ? itemFor(b.place, current?.item_id ?? null) : (current?.item_id ?? null),
+      ...((b.kind ?? current?.kind) === "flight" ? { buffer_minutes: b.buffer_minutes !== undefined ? b.buffer_minutes : (current?.buffer_minutes ?? null) } : {}),
     });
     if (!current || !exportedCurrent) {
       if (!on(`booking:new:${i}`)) return;
@@ -1047,6 +1102,7 @@ export function planTripFileApply(
       location: ["location"],
       note: ["note"],
       place: ["item_id"],
+      buffer_minutes: ["buffer_minutes"],
     };
     for (const d of diff) for (const k of map[d.field] ?? []) Object.assign(patch, { [k]: data[k] });
     bookingPlan.update.push({ ref: i, id: current.id, data: patch });
@@ -1147,11 +1203,20 @@ export function planTripFileApply(
     const unchanged = order.length === current.length && order.every((id, k) => current[k]?.itemId === id) && !order.some(stayChanged) && (order.length === 0 || current[0]?.start === start);
     if (unchanged) continue;
     if (!on(`day:${date}`)) continue;
-    const fixed = fixedOn(state.baseline, effectiveBookings, date);
+    const fixed = fixedOn(state.baseline, effectiveBookings, date, new Set(pinned.keys()));
     const computed = dayPlacements({ date, order, start, current, stayOf, stayChanged, fixed, pinned, gap: state.gap });
     const di = file.days.findIndex((d) => d.date === date);
-    if (computed.overflow.length > 0) {
-      issues.push({ path: ["days", di, "places"], message: `${date} 排不下：${computed.overflow.map(nameOf).join("、")}（超過 23:59），請減少地點或提早出發`, code: "DAY_OVERFLOW" });
+    // 決策 0013 B：排不下的地點列出（不往後推）：離開的航班報到前放不下為 FLIGHT_BUFFER，其他為 DAY_OVERFLOW
+    for (const reason of ["flight", "day_end"] as const) {
+      const over = computed.details.filter((d) => d.reason === reason);
+      const firstOver = over[0];
+      if (!firstOver) continue;
+      const names = over.map((d) => nameOf(d.itemId)).join("、");
+      const message =
+        reason === "flight"
+          ? `${date} 的 ${names} 無法在「${firstOver.next?.name ?? "航班"}」${firstOver.next?.start ?? ""} 之前結束（還要留 ${FIXED_GAP_MINUTES} 分鐘交通與緩衝），請刪減地點、縮短停留或移到其他天`
+          : `${date} 排不下：${names}（超過 23:59），請減少地點或提早出發`;
+      issues.push({ path: ["days", di, "places"], message, code: reason === "flight" ? "FLIGHT_BUFFER" : "DAY_OVERFLOW", detail: { date, ...firstOver } });
     }
     for (const p of current) unscheduleCandidates.add(p.itemId);
     for (const p of computed.placements) {

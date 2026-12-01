@@ -65,7 +65,7 @@ export async function bookingActionDeps(): Promise<BookingDeps> {
 export async function loadBookingConstraints(session: Session, tripId: string): Promise<BookingConstraint[]> {
   const { data } = await session
     .from("bookings")
-    .select("id, kind, title, starts_at, ends_at, timezone, location, item_id")
+    .select("id, kind, title, starts_at, ends_at, timezone, location, item_id, buffer_minutes")
     .eq("trip_id", tripId)
     .order("starts_at")
     .limit(300);
@@ -78,6 +78,7 @@ export async function loadBookingConstraints(session: Session, tripId: string): 
     timezone: String(b.timezone),
     location: b.location ? String(b.location) : null,
     item_id: b.item_id ? String(b.item_id) : null,
+    buffer_minutes: typeof b.buffer_minutes === "number" ? b.buffer_minutes : null,
   }));
 }
 
@@ -137,7 +138,7 @@ export async function loadBookings(tripId: string): Promise<BookingsView> {
   const [bookingsRes, itemsRes, baselineRes] = await Promise.all([
     session
       .from("bookings")
-      .select("id, kind, title, starts_at, ends_at, timezone, location, confirmation_code, note, item_id")
+      .select("id, kind, title, starts_at, ends_at, timezone, location, confirmation_code, note, item_id, buffer_minutes")
       .eq("trip_id", tripId)
       .order("starts_at")
       .limit(300),
@@ -156,6 +157,7 @@ export async function loadBookings(tripId: string): Promise<BookingsView> {
     timezone: String(b.timezone),
     location: b.location ? String(b.location) : null,
     item_id: b.item_id ? String(b.item_id) : null,
+    buffer_minutes: typeof b.buffer_minutes === "number" ? b.buffer_minutes : null,
     confirmationCode: b.confirmation_code ? String(b.confirmation_code) : null,
     note: b.note ? String(b.note) : null,
     itemName: b.item_id ? (itemName.get(String(b.item_id)) ?? null) : null,

@@ -1,6 +1,6 @@
 "use client";
 
-import { BOOKING_KINDS, type BookingKind } from "@atps/core";
+import { BOOKING_KINDS, FLIGHT_BUFFER_MINUTES, type BookingKind } from "@atps/core";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useState, useTransition } from "react";
@@ -23,6 +23,8 @@ export interface BookingFormInitial {
   confirmationCode: string;
   note: string;
   itemId: string;
+  // 決策 0013 B：航班起飛前的報到緩衝（分鐘，空白為 120）
+  bufferMinutes: string;
 }
 
 function Status({ result }: { result: BookingActionResult | null }) {
@@ -118,17 +120,33 @@ export function BookingForm({
             預約碼
             <input maxLength={60} autoComplete="off" spellCheck={false} value={v.confirmationCode} onChange={(e) => set("confirmationCode", e.target.value)} />
           </label>
-          <label className="field">
-            關聯項目
-            <select value={v.itemId} onChange={(e) => set("itemId", e.target.value)}>
-              <option value="">不關聯</option>
-              {items.map((i) => (
-                <option key={i.id} value={i.id}>
-                  {i.name}
-                </option>
-              ))}
-            </select>
-          </label>
+          {v.kind === "flight" ? (
+            <label className="field">
+              報到（起飛前分鐘）
+              <input
+                type="number"
+                inputMode="numeric"
+                min={0}
+                max={600}
+                step={5}
+                placeholder={String(FLIGHT_BUFFER_MINUTES)}
+                value={v.bufferMinutes}
+                onChange={(e) => set("bufferMinutes", e.target.value)}
+              />
+            </label>
+          ) : (
+            <label className="field">
+              關聯項目
+              <select value={v.itemId} onChange={(e) => set("itemId", e.target.value)}>
+                <option value="">不關聯</option>
+                {items.map((i) => (
+                  <option key={i.id} value={i.id}>
+                    {i.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+          )}
           <label className="field">
             備註
             <input maxLength={500} autoComplete="off" value={v.note} onChange={(e) => set("note", e.target.value)} />

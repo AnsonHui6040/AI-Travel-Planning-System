@@ -7,7 +7,7 @@ export const GUIDE_SECTIONS: ReadonlyArray<{ key: string; label: string; fields:
   { key: "trip", label: "行程", fields: "name、destination、start_date、end_date、timezone", edit: "可改" },
   { key: "lodgings", label: "住宿", fields: "旅行基線的住宿", edit: "唯讀" },
   { key: "fixed_activities", label: "固定活動", fields: "已付款或已約好的活動", edit: "唯讀" },
-  { key: "bookings", label: "預訂", fields: "kind、title、start、end（YYYY-MM-DD HH:mm）、location、note", edit: "可改，時間不移動" },
+  { key: "bookings", label: "預訂", fields: "kind、title、start、end（YYYY-MM-DD HH:mm）、location、note、buffer_minutes（航班報到，預設 120）", edit: "可改，時間不移動" },
   {
     key: "places",
     label: "地點",
@@ -26,7 +26,7 @@ export const GUIDE_RULES: ReadonlyArray<string> = [
   "maps_url 只接受 https 的 Google Maps 連結",
   "檔案不含預約碼；匯入時保留原本的預約碼",
   "只用基本 YAML：不要用錨點與別名（& 與 *）、合併鍵、標籤",
-  "文字一律加雙引號；只有 version、stay_minutes 是數字",
+  "文字一律加雙引號；只有 version、stay_minutes、buffer_minutes 是數字",
   "只改要求的部分；查不到的資料寫 null，不要編造",
   "只輸出 YAML，不要加 ``` 或說明文字",
 ];

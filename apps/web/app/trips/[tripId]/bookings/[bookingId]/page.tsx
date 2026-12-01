@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { FLIGHT_BUFFER_MINUTES } from "@atps/core";
 import Link from "next/link";
 import { KIND_LABELS, bookingRange } from "../../../../../lib/booking-format";
 import { loadBookings } from "../../../../../lib/server/bookings";
@@ -36,6 +37,12 @@ export default async function BookingDetailPage({ params }: { params: Promise<{ 
                 <dl className="booking-facts">
                   <dt>預約碼</dt>
                   <dd className="booking-code">{b.confirmationCode ?? "未填"}</dd>
+                  {b.kind === "flight" ? (
+                    <>
+                      <dt>報到</dt>
+                      <dd>起飛前 {b.buffer_minutes ?? FLIGHT_BUFFER_MINUTES} 分鐘</dd>
+                    </>
+                  ) : null}
                   {b.location ? (
                     <>
                       <dt>地點</dt>

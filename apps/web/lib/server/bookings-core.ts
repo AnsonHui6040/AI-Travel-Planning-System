@@ -21,6 +21,8 @@ export interface BookingWrite {
   confirmation_code: string | null;
   note: string | null;
   item_id: string | null;
+  // 決策 0013 B：航班起飛前的報到緩衝（分鐘）；null 為預設 120，只有航班
+  buffer_minutes: number | null;
 }
 
 export type ChecklistKind = z.infer<typeof enums.checklistKind>;
@@ -81,6 +83,7 @@ const bookingForm = z.object({
   confirmationCode: z.unknown(),
   note: z.unknown(),
   itemId: optionalId,
+  bufferMinutes: z.unknown().optional(),
 });
 
 function parseBooking(raw: unknown): { tripId: string; bookingId: string | null; data: BookingWrite } | string {
@@ -115,6 +118,9 @@ function parseBooking(raw: unknown): { tripId: string; bookingId: string | null;
   if ([...code].length > BOOKING_LIMITS.code) return `預約碼最多 ${BOOKING_LIMITS.code} 字`;
   const note = str(f.note);
   if ([...note].length > BOOKING_LIMITS.note) return `備註最多 ${BOOKING_LIMITS.note} 字`;
+  const bufferText = kind === "flight" ? str(f.bufferMinutes) : "";
+  const buffer = bufferText === "" ? null : Number(bufferText);
+  if (buffer !== null && (!Number.isInteger(buffer) || buffer < 0 || buffer > 600)) return "報到緩衝為 0–600 分鐘";
   return {
     tripId: f.tripId,
     bookingId: f.bookingId,
@@ -128,6 +134,7 @@ function parseBooking(raw: unknown): { tripId: string; bookingId: string | null;
       confirmation_code: code || null,
       note: note || null,
       item_id: f.itemId,
+      buffer_minutes: buffer,
     },
   };
 }

@@ -39,6 +39,7 @@ export function planArrange(ctx: ArrangeContext, input: ArrangeInput): { ok: tru
   const durations = new Map(current.map((p) => [p.itemId, Number(p.end.slice(0, 2)) * 60 + Number(p.end.slice(3, 5)) - (Number(p.start.slice(0, 2)) * 60 + Number(p.start.slice(3, 5)))]));
   const stayOf = (id: string) => durations.get(id) ?? 60;
   const start = input.start ?? current[0]?.start ?? "09:00";
+  const pinned = pinnedByBookings(ctx.state.bookings, input.date, ctx.state.trip.timezone, order, stayOf);
   const result = dayPlacements({
     date: input.date,
     order,
@@ -46,13 +47,15 @@ export function planArrange(ctx: ArrangeContext, input: ArrangeInput): { ok: tru
     current,
     stayOf,
     stayChanged: () => false,
-    fixed: fixedOn(ctx.state.baseline, ctx.state.bookings, input.date),
-    pinned: pinnedByBookings(ctx.state.bookings, input.date, ctx.state.trip.timezone, order, stayOf),
+    fixed: fixedOn(ctx.state.baseline, ctx.state.bookings, input.date, new Set(pinned.keys())),
+    pinned,
     gap: ctx.state.gap,
   });
   if (result.overflow.length > 0) {
     const names = result.overflow.map((id) => ctx.edit.items.find((i) => i.id === id)?.name_zh ?? "").join("、");
-    return { ok: false, message: `排不下：${names}（超過 23:59），請提早出發或移走地點` };
+    // 決策 0013 B：離開的航班報到前放不下時不往後推
+    const flight = result.details.find((d) => d.reason === "flight")?.next;
+    return { ok: false, message: flight ? `排不下：${names}（要在「${flight.name}」${flight.start} 之前結束），請移走地點或縮短停留` : `排不下：${names}（超過 23:59），請提早出發或移走地點` };
   }
   return { ok: true, batch: { date: input.date, placements: result.placements, removed: [], added: [] } };
 }

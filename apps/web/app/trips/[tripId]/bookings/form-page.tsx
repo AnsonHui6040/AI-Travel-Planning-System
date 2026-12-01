@@ -33,6 +33,7 @@ export function BookingFormScreen({ view, bookingId }: { view: OkBookings; booki
     confirmationCode: existing?.confirmationCode ?? "",
     note: existing?.note ?? "",
     itemId: existing?.item_id ?? "",
+    bufferMinutes: existing?.buffer_minutes != null ? String(existing.buffer_minutes) : "",
   };
   return (
     <main className="screen bookings">

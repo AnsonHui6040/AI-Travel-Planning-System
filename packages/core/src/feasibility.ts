@@ -144,7 +144,8 @@ export function checkDay(day: DayDraft, input: FeasibilityInput): FeasibilityIss
   });
 
   const first = entries[0];
-  const last = entries[entries.length - 1];
+  // 決策 0013 B：到當天結束的固定活動（離開的航班、跨日的預訂）不用回程，末班車只看之前的最後一項
+  const last = [...entries].reverse().find((e) => e.kind === "item" || e.end !== "23:59");
   if (first && last) {
     const early = toMin(first.start) - DEFAULT_TRAVEL_MINUTES < toMin(FIRST_TRAIN);
     const late = toMin(last.end) + DEFAULT_TRAVEL_MINUTES > toMin(LAST_TRAIN);
