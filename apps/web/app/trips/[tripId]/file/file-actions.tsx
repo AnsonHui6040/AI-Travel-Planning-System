@@ -2,31 +2,13 @@
 
 import Link from "next/link";
 import { useState } from "react";
+import { copyText } from "../../../../lib/copy-text";
 import { AI_PROMPT } from "../../../../lib/trip-file-guide";
 
 // 決策 0012：複製給 AI 與下載。檔案內容由頁面在伺服器端產生後傳入，不另外請求下載端點：
 // 手機經區域網路以 http 開啟時不是安全環境，瀏覽器不帶 Sec-Fetch-Site（端點會拒絕），也沒有 navigator.clipboard，
-// 而且先等網路請求再複製會失去點擊，iOS 不允許寫入剪貼簿
+// 而且先等網路請求再複製會失去點擊，iOS 不允許寫入剪貼簿（copyText 在 lib/copy-text.ts，匯入畫面的驗證報告共用）
 
-function copyText(text: string): boolean {
-  if (window.isSecureContext && navigator.clipboard) {
-    void navigator.clipboard.writeText(text);
-    return true;
-  }
-  const area = document.createElement("textarea");
-  area.value = text;
-  area.setAttribute("readonly", "");
-  area.className = "copy-buffer";
-  document.body.appendChild(area);
-  area.focus();
-  area.select();
-  area.setSelectionRange(0, text.length);
-  try {
-    return document.execCommand("copy");
-  } finally {
-    area.remove();
-  }
-}
 
 export function FileActions({ tripId, text, fileName }: { tripId: string; text: string; fileName: string }) {
   const [label, setLabel] = useState("複製給 AI");

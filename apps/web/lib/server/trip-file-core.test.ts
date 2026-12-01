@@ -87,7 +87,7 @@ const fileText = (l: TripFileLoaded, edit: (text: string) => string = (t) => t) 
 describe("預覽", () => {
   it("未修改的檔案：沒有差異", async () => {
     const l = loaded("planning");
-    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({ state: "ok", entries: [], baseVersion: 7, mode: "none" });
+    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({ state: "ok", entries: [], baseVersion: 7, mode: "none", warnings: [], report: null });
   });
 
   it("格式錯誤：只回傳行號與欄位的說明，不寫入", async () => {
@@ -191,7 +191,11 @@ describe("確認", () => {
 
 describe("可能重複（決策 0013 A）", () => {
   // AI 把晴空塔的 id 弄丟、又加了內容（只有名稱相同）
-  const dropId = (t: string) => t.replace(/- id: "b2000000"\n(\s+)name: "晴空塔"/, '- name: "晴空塔"').replace(/note: null(\n\s+source: null\n\s+checked: null\n\s+checklists|\n\s+source: null\n\s+checked: null\n\s*days)/, 'note: "傍晚去"$1');
+  const dropId = (t: string) => {
+    const dropped = t.replace(/- id: "b2000000"\n(\s+)name: "晴空塔"/, '- name: "晴空塔"');
+    const at = dropped.indexOf('- name: "晴空塔"');
+    return dropped.slice(0, at) + dropped.slice(at).replace("note: null", 'note: "傍晚去"');
+  };
 
   it("預覽標示可能重複；沒有選擇時不能套用", async () => {
     const l = loaded("planning");
@@ -224,5 +228,48 @@ describe("可能重複（決策 0013 A）", () => {
     const text = fileText(l, dropId);
     const preview = await previewTripFile(deps(l), { tripId: TRIP, text, choices: { "place:new:1": "'; drop table" } });
     expect(preview.state === "ok" && preview.entries.find((e) => e.key === "place:new:1")?.match?.choice).toBeNull();
+  });
+});
+
+describe("驗證報告（決策 0013 C）", () => {
+  it("檔案錯誤：回傳交給對話 AI 的報告（status failed、代碼、行號）", async () => {
+    const l = loaded("planning");
+    const text = fileText(l, (t) => t.replace('id: "b2000000"', 'id: "99999999"'));
+    const r = await previewTripFile(deps(l), { tripId: TRIP, text });
+    expect(r.state).toBe("invalid");
+    if (r.state !== "invalid") return;
+    expect(r.report).toMatch(/^validation:\n {2}status: "failed"/);
+    expect(r.report).toContain('code: "UNKNOWN_ID"');
+    expect(r.report).toMatch(/line: \d+/);
+  });
+
+  it("YAML 格式錯誤也有報告", async () => {
+    const l = loaded("planning");
+    const r = await previewTripFile(deps(l), { tripId: TRIP, text: "version: 1\ntrip: [\n" });
+    expect(r.state === "invalid" && r.report).toContain('code: "INVALID_YAML"');
+  });
+
+  it("較舊的修訂：差異可以套用，但有 needs_review 的報告與警告；勾選刪除時要另外確認", async () => {
+    const l = loaded("planning");
+    l.state.trip.revision = 5;
+    const text = fileText(l, (t) => t.replace("revision: 5", "revision: 3").replace(/\n\s+- id: "b2000000"[\s\S]*?min_stay_minutes: null(?=\n)/, ""));
+    const d = deps(l);
+    const r = await previewTripFile(d, { tripId: TRIP, text });
+    expect(r.state).toBe("ok");
+    if (r.state !== "ok") return;
+    expect(r.warnings).toEqual([expect.stringContaining("第 3 版")]);
+    expect(r.report).toContain('status: "needs_review"');
+    const blocked = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:b2000000"] });
+    expect(blocked).toEqual({ ok: false, message: expect.stringContaining("比目前的行程舊") });
+    expect(d.apply).not.toHaveBeenCalled();
+    const ok = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:b2000000"], staleConfirmed: true });
+    expect(ok).toMatchObject({ ok: true });
+  });
+
+  it("沒有問題時沒有報告", async () => {
+    const l = loaded("planning");
+    l.state.trip.revision = 5;
+    const r = await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) });
+    expect(r).toMatchObject({ state: "ok", entries: [], report: null, warnings: [] });
   });
 });

@@ -45,6 +45,8 @@ export default async function TripFilePage({ params }: { params: Promise<{ tripI
     { name: "預訂", meta: `${state.bookings.length} 筆` },
     { name: "清單", meta: `${state.checklists.length} 個` },
     { name: "AI 填寫", meta: stale > 0 ? `${aiFilled} 個，${stale} 個超過 ${AI_FILLED_STALE_DAYS} 天` : `${aiFilled} 個`, risk: stale > 0 },
+    // 決策 0013 E：修訂號（匯入較舊的檔案時警告）
+    { name: "修訂", meta: `第 ${state.trip.revision ?? 1} 版` },
   ];
   return (
     <main className="screen trip-file">

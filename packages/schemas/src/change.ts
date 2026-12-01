@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { LIMITS, availabilitySlot, hhmm, httpsUrl, isoDate, text, uuid } from "./common";
-import { itemFilledBy, itemType, reservationRequirement } from "./enums";
+import { itemFilledBy, itemType, placePriority, reservationRequirement } from "./enums";
 import { googleMapsUrl } from "./maps-url";
 
 // S-01：AI 與成員只能提出符合此 schema 的變更。正式資料只由 applyChange 依此內容寫入。
@@ -62,6 +62,9 @@ export const userItemFields = z.strictObject({
   // 決策 0013 A：再訪（同一個地點的另一次造訪）指向地點那一列；只在新增時填寫，之後不可修改。visit_note 為這次造訪的說明
   visit_of: uuid.nullable().optional(),
   visit_note: text(LIMITS.visitNote).nullable().optional(),
+  // 決策 0013 E：優先順序與最短停留
+  place_priority: placePriority.optional(),
+  min_stay_minutes: z.int().min(LIMITS.stayMinutes.min).max(LIMITS.stayMinutes.max).nullable().optional(),
 });
 export type UserItemFields = z.infer<typeof userItemFields>;
 

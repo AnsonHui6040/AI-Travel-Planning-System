@@ -35,6 +35,7 @@ type ItemType = Row<"itinerary_items">["type"];
 type Reservation = Row<"itinerary_items">["reservation_requirement"];
 type Slot = Row<"itinerary_items">["availability"][number];
 type ChecklistKind = Row<"checklists">["kind"];
+type PlacePriority = Row<"itinerary_items">["place_priority"];
 
 export const AI_FILLED_STALE_DAYS = 14;
 export const DEFAULT_DAY_START = "09:00";
@@ -58,6 +59,9 @@ export interface StatePlace {
   address?: string | null;
   coords?: Coords | null;
   visitNote?: string | null;
+  // 決策 0013 E：優先順序（預設 preferred）與最短停留
+  priority?: PlacePriority;
+  minStayMinutes?: number | null;
 }
 
 // 再訪：同一個地點的另一列（visit_of 指向地點）
@@ -80,7 +84,8 @@ export interface StateChecklist {
 }
 
 export interface FileState {
-  trip: { id: string; name: string; destination: string | null; timezone: string; status: TripStatus };
+  // revision：設定檔的修訂號（決策 0013 E）
+  trip: { id: string; name: string; destination: string | null; timezone: string; status: TripStatus; revision?: number };
   baseline: TripBaselineData;
   places: StatePlace[];
   // 決策 0013 A：再訪（地點本身不在這裡）
@@ -91,6 +96,8 @@ export interface FileState {
   checklists: StateChecklist[];
   // 兩個項目之間排程用的間隔（已含緩衝，legGapMinutes）；沒有資料時用預設
   gap: (from: string, to: string) => number;
+  // 兩個項目之間的交通方式（成員輸入或 AI 估算）；沒有資料時為 null
+  legMode?: (from: string, to: string) => string | null;
 }
 
 // 決策 0013 C：錯誤代碼（驗證報告交給對話 AI 修改）
@@ -106,14 +113,31 @@ export type FileIssueCode =
   | "DUPLICATE_BOOKING"
   | "MISSING_DAY"
   | "DAY_OVERFLOW"
-  | "FLIGHT_BUFFER";
+  | "FLIGHT_BUFFER"
+  | "STALE_REVISION";
+
+// 排不下時可以調整的地點（id 為地點的短 id，新地點為名稱）
+export interface AdjustRef {
+  id: string;
+  name: string;
+}
+
+export interface OverflowAdjust {
+  duplicates: AdjustRef[];
+  optional: AdjustRef[];
+  movable: AdjustRef[];
+  trim: Array<AdjustRef & { minutes: number }>;
+}
 
 export interface FileIssue {
   path: Array<string | number>;
   message: string;
   code: FileIssueCode;
   // 決策 0013 C：App 計算的數字（驗證報告交給對話 AI）
-  detail?: OverflowDetail & { date: string };
+  detail?: OverflowDetail & { date: string; name: string; ids: string[]; adjust: OverflowAdjust };
+  // 可能重複：已有紀錄的短 id
+  ids?: string[];
+  name?: string;
 }
 
 // ---------- id ----------
@@ -202,6 +226,7 @@ export function exportTripFile(state: FileState): TripFileData {
   const b = state.baseline;
   return {
     version: 1,
+    ...(state.trip.revision !== undefined ? { revision: state.trip.revision } : {}),
     trip: {
       id: shortIds([state.trip.id]).get(state.trip.id) ?? "",
       name: state.trip.name,
@@ -242,7 +267,55 @@ export function exportTripFile(state: FileState): TripFileData {
       title: c.title,
       items: c.items.map((i) => ({ id: itemIds.get(i.id) ?? "", text: i.text, checked: i.checked })),
     })),
+    schedule: exportSchedule(state, placeIds, placeOfRow, noteOfRow),
   };
+}
+
+// 決策 0013 D：App 計算的每日時間（唯讀）。對話 AI 以同一份數字規劃：開始、最晚結束（離開的航班為報到開始）、
+// 每個地點的到達與離開、到下一站的交通分鐘（含緩衝）與方式、固定活動與預訂的緩衝
+export type ScheduleEntry =
+  | { place: string; name: string; note?: string; arrive: string; leave: string; travel_minutes: number | null; travel_mode: string | null }
+  | { fixed: string; start: string; end: string; buffer_minutes: number };
+
+export interface ScheduleDay {
+  date: string;
+  start: string | null;
+  latest_end: string;
+  entries: ScheduleEntry[];
+}
+
+function exportSchedule(state: FileState, placeIds: Map<string, string>, placeOfRow: Map<string, string>, noteOfRow: Map<string, string | null>): ScheduleDay[] {
+  const flights = tripFlightSegments(state.baseline, state.bookings);
+  const nameOf = new Map(state.places.map((p) => [p.id, p.name]));
+  return state.days.map((d) => {
+    const pinned = new Set(state.bookings.flatMap((b) => (b.item_id && d.placements.some((p) => p.itemId === b.item_id) ? [b.item_id] : [])));
+    const fixed = fixedOn(state.baseline, state.bookings, d.date, pinned);
+    type Slot = { kind: "place"; row: string; start: string; end: string } | { kind: "fixed"; slot: FixedSlot };
+    const slots: Slot[] = [
+      ...d.placements.map((p): Slot => ({ kind: "place", row: p.itemId, start: p.start, end: p.end })),
+      ...fixed.map((f): Slot => ({ kind: "fixed", slot: f })),
+    ].sort((a, b) => (a.kind === "place" ? a.start : a.slot.start).localeCompare(b.kind === "place" ? b.start : b.slot.start));
+    const leaving = flights.find((f) => f.date === d.date && f.leaving);
+    const entries = slots.map((slot, k): ScheduleEntry => {
+      if (slot.kind === "fixed") {
+        const flight = flights.find((f) => f.date === d.date && f.name === slot.slot.name && f.start === slot.slot.start);
+        return { fixed: slot.slot.name, start: slot.slot.start, end: slot.slot.end, buffer_minutes: flight && slot.slot.name.includes("報到") ? flight.buffer : FIXED_ACTIVITY_BUFFER_MINUTES };
+      }
+      const next = slots[k + 1];
+      const place = placeOfRow.get(slot.row) ?? slot.row;
+      const note = noteOfRow.get(slot.row) ?? null;
+      return {
+        place: placeIds.get(place) ?? "",
+        name: nameOf.get(place) ?? "",
+        ...(note ? { note } : {}),
+        arrive: slot.start,
+        leave: slot.end,
+        travel_minutes: !next ? null : next.kind === "fixed" ? FIXED_GAP_MINUTES : state.gap(slot.row, next.row),
+        travel_mode: next?.kind === "place" ? (state.legMode?.(slot.row, next.row) ?? null) : null,
+      };
+    });
+    return { date: d.date, start: d.placements[0]?.start ?? null, latest_end: leaving?.start ?? "23:59", entries };
+  });
 }
 
 function exportPlace(p: StatePlace, id: string): FilePlace {
@@ -260,6 +333,8 @@ function exportPlace(p: StatePlace, id: string): FilePlace {
     note: p.note,
     source: p.sourceUrl,
     checked: p.checkedAt,
+    priority: p.priority ?? "preferred",
+    min_stay_minutes: p.minStayMinutes ?? null,
   };
 }
 
@@ -291,7 +366,10 @@ export interface DiffEntry {
   match: { candidates: Array<{ id: string; name: string }>; choice: string | null } | null;
 }
 
-export type DiffResult = { ok: true; entries: DiffEntry[] } | { ok: false; issues: FileIssue[] };
+// warnings：可以套用但需要使用者或對話 AI 注意（較舊的修訂、可能重複）；revision：檔案與目前的修訂號
+export type DiffResult =
+  | { ok: true; entries: DiffEntry[]; warnings: FileIssue[]; revision: { file: number | null; current: number | null } }
+  | { ok: false; issues: FileIssue[] };
 
 export const FIELD_LABELS: Record<string, string> = {
   name: "名稱",
@@ -317,10 +395,13 @@ export const FIELD_LABELS: Record<string, string> = {
   location: "地點",
   place: "關聯地點",
   buffer_minutes: "報到緩衝（分鐘）",
+  priority: "優先順序",
+  min_stay_minutes: "最短停留（分鐘）",
   places: "地點順序",
   items: "項目",
 };
 
+const PRIORITY_LABELS: Record<string, string> = { required: "必去", preferred: "想去", optional: "可刪" };
 const WEEKDAY_LABELS: Record<string, string> = { sun: "日", mon: "一", tue: "二", wed: "三", thu: "四", fri: "五", sat: "六" };
 const VALUE_LABELS: Record<string, string> = {
   attraction: "景點",
@@ -347,6 +428,7 @@ function show(field: string, value: unknown): string {
     if (hours.length === 0) return "（空）";
     return hours.map((h) => `${h.date ?? `週${(h.days ?? []).map((d) => WEEKDAY_LABELS[d]).join("")}`} ${h.open}–${h.close}`).join("；");
   }
+  if (field === "priority" && typeof value === "string") return PRIORITY_LABELS[value] ?? value;
   if (typeof value === "string") return VALUE_LABELS[value] && ["type", "reservation", "kind"].includes(field) ? (VALUE_LABELS[value] ?? value) : value;
   return String(value);
 }
@@ -364,7 +446,7 @@ function fieldDiffs<T extends Record<string, unknown>>(current: T, incoming: Par
   });
 }
 
-const PLACE_FIELDS = ["name", "type", "maps_url", "place_id", "address", "stay_minutes", "opening_hours", "area", "reservation", "note", "source", "checked"] as const;
+const PLACE_FIELDS = ["name", "type", "maps_url", "place_id", "address", "stay_minutes", "opening_hours", "area", "reservation", "note", "source", "checked", "priority", "min_stay_minutes"] as const;
 const BOOKING_FIELDS = ["kind", "title", "start", "end", "timezone", "location", "note", "place", "buffer_minutes"] as const;
 
 const datesBetween = (start: string, end: string): string[] => {
@@ -532,6 +614,10 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
     const url = p.maps_url !== undefined ? p.maps_url : (current?.mapsUrl ?? null);
     const parsed = url ? placeIdFromMapsUrl(url) : null;
     if (p.place_id && parsed && parsed !== p.place_id) issue(["places", i, "place_id"], "place_id 與 maps_url 中的 place_id 不一致");
+    // 決策 0013 E：最短停留不可大於停留
+    const stay = p.stay_minutes ?? current?.stayMinutes ?? NEW_PLACE_STAY_MINUTES;
+    const minStay = p.min_stay_minutes !== undefined ? p.min_stay_minutes : (current?.minStayMinutes ?? null);
+    if (minStay !== null && minStay > stay) issue(["places", i, "min_stay_minutes"], `min_stay_minutes（${minStay}）不可大於 stay_minutes（${stay}）`);
   });
 
   // 預訂：沒有 id 時，類型與開始時間相同、標題相同或互相包含為同一筆；標題不同為可能重複
@@ -895,6 +981,8 @@ const placeFields = (p: FilePlace, url: string | null, placeId: string | null, f
   ...(p.reservation !== undefined ? { reservation_requirement: p.reservation } : {}),
   ...(p.source !== undefined ? { source_url: p.source } : {}),
   ...(p.checked !== undefined ? { checked_at: p.checked } : {}),
+  ...(p.priority !== undefined ? { place_priority: p.priority } : {}),
+  ...(p.min_stay_minutes !== undefined ? { min_stay_minutes: p.min_stay_minutes } : {}),
   maps_url: url,
   place_id: placeId,
   filled_by: filledBy,
@@ -915,6 +1003,8 @@ const fullFields = (p: StatePlace): UserItemFields => ({
   source_url: p.sourceUrl,
   checked_at: p.checkedAt,
   filled_by: p.filledBy,
+  place_priority: p.priority ?? "preferred",
+  min_stay_minutes: p.minStayMinutes ?? null,
 });
 
 const FIELD_KEYS: Record<string, keyof UserItemFields> = {
@@ -930,6 +1020,8 @@ const FIELD_KEYS: Record<string, keyof UserItemFields> = {
   checked: "checked_at",
   maps_url: "maps_url",
   place_id: "place_id",
+  priority: "place_priority",
+  min_stay_minutes: "min_stay_minutes",
 };
 
 const nonNull = <T,>(v: T | null | undefined): v is T => v !== null && v !== undefined;
@@ -1015,6 +1107,8 @@ export function planTripFileApply(
         source_url: source,
         checked_at: checked,
         filled_by: filledBy,
+        place_priority: p.priority ?? "preferred",
+        min_stay_minutes: p.min_stay_minutes ?? null,
       };
       newFields.set(i, fields);
       newNames.set(nid, fields.name_zh);
@@ -1185,6 +1279,33 @@ export function planTripFileApply(
     return note ? `${base}（${note}）` : base;
   };
   const stayOf = (row: string) => stays.get(row) ?? placeStay.get(placeOf(row)) ?? NEW_PLACE_STAY_MINUTES;
+  // 決策 0013 C、E：排不下時可以調整的地點。依序：重複的造訪 → optional → 可移動（preferred）→ 縮短到最短停留；
+  // required、有關聯預訂（固定時間）的地點不刪不移
+  const refOf = (row: string): AdjustRef => {
+    const place = placeOf(row);
+    const short = r.short.place.get(place);
+    const name = kept.get(place)?.name ?? newNames.get(place) ?? "";
+    return { id: short ?? name, name };
+  };
+  const priorityOf = (row: string): PlacePriority => effective.get(placeOf(row))?.place_priority ?? "preferred";
+  const minStayOf = (row: string): number | null => effective.get(placeOf(row))?.min_stay_minutes ?? null;
+  const adjustable = (order: readonly string[], pinnedRows: ReadonlyMap<string, unknown>): OverflowAdjust => {
+    const out: OverflowAdjust = { duplicates: [], optional: [], movable: [], trim: [] };
+    const seen = new Set<string>();
+    for (const row of order) {
+      const place = placeOf(row);
+      const repeat = seen.has(place);
+      seen.add(place);
+      if (pinnedRows.has(row)) continue;
+      const ref = refOf(row);
+      if (repeat) out.duplicates.push(ref);
+      else if (priorityOf(row) === "optional") out.optional.push(ref);
+      else if (priorityOf(row) === "preferred") out.movable.push(ref);
+      const min = minStayOf(row);
+      if (min !== null && min < stayOf(row)) out.trim.push({ ...ref, minutes: min });
+    }
+    return out;
+  };
   const stayChanged = (row: string) => stayChangedPlaces.has(placeOf(row));
   const dayPlans: ApplyPlan["days"] = [];
   const unscheduleCandidates = new Set<string>();
@@ -1216,7 +1337,12 @@ export function planTripFileApply(
         reason === "flight"
           ? `${date} 的 ${names} 無法在「${firstOver.next?.name ?? "航班"}」${firstOver.next?.start ?? ""} 之前結束（還要留 ${FIXED_GAP_MINUTES} 分鐘交通與緩衝），請刪減地點、縮短停留或移到其他天`
           : `${date} 排不下：${names}（超過 23:59），請減少地點或提早出發`;
-      issues.push({ path: ["days", di, "places"], message, code: reason === "flight" ? "FLIGHT_BUFFER" : "DAY_OVERFLOW", detail: { date, ...firstOver } });
+      issues.push({
+        path: ["days", di, "places"],
+        message,
+        code: reason === "flight" ? "FLIGHT_BUFFER" : "DAY_OVERFLOW",
+        detail: { date, ...firstOver, name: nameOf(firstOver.itemId), ids: [refOf(firstOver.itemId).id], adjust: adjustable(order, pinned) },
+      });
     }
     for (const p of current) unscheduleCandidates.add(p.itemId);
     for (const p of computed.placements) {
@@ -1468,7 +1594,148 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
   for (const l of plan.insertLists) {
     entry({ key: `list:new:${l.ref}`, section: "checklists", action: "add", title: l.title, fields: [{ field: "items", before: "", after: l.items.map((it) => it.text).join("、") || "（空）" }], path: ["checklists", l.ref] });
   }
-  return { ok: true, entries };
+
+  // 決策 0013 E：較舊的修訂（或沒有修訂號的舊檔案）；決策 0013 A：尚未選擇的可能重複
+  const warnings: FileIssue[] = [];
+  const revision = { file: file.revision ?? null, current: state.trip.revision ?? null };
+  if (revision.current !== null && (revision.file === null || revision.file < revision.current)) {
+    warnings.push({
+      path: ["revision"],
+      code: "STALE_REVISION",
+      message:
+        revision.file === null
+          ? `檔案沒有修訂號（較舊的檔案），目前是第 ${revision.current} 版：檔案中沒有的資料會列為刪除`
+          : `檔案是第 ${revision.file} 版，目前是第 ${revision.current} 版：之後新增的資料會列為刪除`,
+    });
+  }
+  for (const [i, m] of r.placeMatch) {
+    if (m.choice !== null) continue;
+    warnings.push({ path: ["places", i], code: "DUPLICATE_PLACE", message: `「${file.places[i]?.name ?? ""}」可能與已有地點重複`, ids: m.candidates.map(placeShort), name: file.places[i]?.name ?? "" });
+  }
+  for (const [i, m] of r.bookingMatch) {
+    if (m.choice !== null) continue;
+    warnings.push({ path: ["bookings", i], code: "DUPLICATE_BOOKING", message: `「${file.bookings[i]?.title ?? ""}」可能與已有預訂重複`, ids: m.candidates.map(bookingShort), name: file.bookings[i]?.title ?? "" });
+  }
+  return { ok: true, entries, warnings, revision };
+}
+
+// ---------- 驗證報告（決策 0013 C） ----------
+
+// places.3.maps_url → places 第 4 筆 的 maps_url
+export function fieldLabel(path: ReadonlyArray<string | number>): string | null {
+  if (path.length === 0) return null;
+  let out = "";
+  for (const part of path) {
+    if (typeof part === "number") out += ` 第 ${part + 1} 筆`;
+    else out += out === "" ? part : out.endsWith("筆") ? ` 的 ${part}` : `.${part}`;
+  }
+  return out;
+}
+
+export type ReportCode = FileIssueCode | "INVALID_YAML";
+
+export interface ReportEntry {
+  code: ReportCode;
+  message: string;
+  line?: number;
+  field?: string;
+  date?: string;
+  name?: string;
+  ids?: string[];
+  arrive?: string;
+  leave?: string;
+  travel_minutes?: number;
+  over_minutes?: number;
+  next_fixed?: string | null;
+  adjustable_place_ids?: string[];
+  suggested_action: string;
+}
+
+export interface ValidationReport {
+  validation: {
+    status: "passed" | "needs_review" | "failed";
+    revision: { file: number | null; current: number | null };
+    errors: ReportEntry[];
+  };
+}
+
+const ACTIONS: Record<ReportCode, string> = {
+  INVALID_YAML: "依 message 修正 YAML 語法（縮排、冒號、引號），只輸出 YAML 本身",
+  INVALID_FIELD: "依 message 修正這個欄位的值或格式",
+  OTHER_TRIP: "改用這個行程匯出的檔案，不要合併其他行程的檔案",
+  READONLY_CHANGED: "lodgings、fixed_activities 與時區是唯讀的：改回匯出時的內容",
+  UNKNOWN_ID: "保留 App 匯出的 id，不要自己產生 id；新的紀錄不要寫 id",
+  DUPLICATE_ID: "每個 id 只能出現一次：刪除重複的那一筆",
+  UNKNOWN_PLACE_REF: "days 只能寫 places 中已有的 id，或新地點與 places 相同的 name",
+  REPEAT_VISIT_NOTE: "同一天再去同一個地點時寫成 {place: \"id\", note: \"說明\"}",
+  DUPLICATE_PLACE: "若是同一個地點：刪除這筆，days 改用已有地點的 id；若是不同分店：名稱加上分店名並填 maps_url",
+  DUPLICATE_BOOKING: "若是同一筆預訂：刪除這筆，保留已有的 id；若是不同預訂：修改標題或時間",
+  MISSING_DAY: "days 要列出行程期間的每一天（沒有地點時 places 寫 []）",
+  DAY_OVERFLOW: "",
+  FLIGHT_BUFFER: "",
+  STALE_REVISION: "請使用者從 App 重新匯出最新的檔案，再把這次的修改套用到新檔案",
+};
+
+function overflowAction(adjust: OverflowAdjust): string {
+  const names = (refs: readonly AdjustRef[]) => refs.map((r) => r.name).join("、");
+  const steps = [
+    adjust.duplicates.length > 0 ? `刪除重複的造訪：${names(adjust.duplicates)}` : null,
+    adjust.optional.length > 0 ? `刪除 optional 地點：${names(adjust.optional)}` : null,
+    adjust.movable.length > 0 ? `把可移動的地點移到其他天：${names(adjust.movable)}` : null,
+    adjust.trim.length > 0 ? `縮短停留：${adjust.trim.map((t) => `${t.name} 縮短到 ${t.minutes} 分鐘`).join("、")}` : null,
+  ].filter((v): v is string => v !== null);
+  const rule = "priority 為 required 的地點、固定活動與預訂不可刪除";
+  if (steps.length === 0) return `這天沒有可以調整的地點：請把出發時間提早，或請使用者決定；${rule}`;
+  return `依序調整到排得下為止：${steps.map((step, k) => `${k + 1} ${step}`).join("；")}。${rule}`;
+}
+
+// 差異（試算）與檔案錯誤 → 交給對話 AI 的報告。parseIssues 為 YAML 與欄位格式的錯誤（行號由 apps/web 提供）
+export function validationReport(input: {
+  issues: readonly FileIssue[];
+  warnings: readonly FileIssue[];
+  revision: { file: number | null; current: number | null };
+  lineOf?: (path: ReadonlyArray<string | number>) => number | null;
+  parseIssues?: ReadonlyArray<{ code: "INVALID_YAML" | "INVALID_FIELD"; line: number | null; field: string | null; message: string }>;
+  state?: FileState;
+  file?: TripFileData;
+}): ValidationReport {
+  const entries: ReportEntry[] = [];
+  for (const p of input.parseIssues ?? []) {
+    entries.push({ code: p.code, message: p.message, ...(p.line !== null ? { line: p.line } : {}), ...(p.field ? { field: p.field } : {}), suggested_action: ACTIONS[p.code] });
+  }
+  for (const issue of [...input.issues, ...input.warnings]) {
+    const line = input.lineOf?.(issue.path) ?? null;
+    const field = fieldLabel(issue.path);
+    const base = { code: issue.code, ...(line !== null ? { line } : {}), ...(field && !issue.detail ? { field } : {}) };
+    const d = issue.detail;
+    if (d) {
+      const adjust = [...d.adjust.duplicates, ...d.adjust.optional, ...d.adjust.movable, ...d.adjust.trim].map((a) => a.id);
+      entries.push({
+        ...base,
+        date: d.date,
+        name: d.name,
+        ids: d.ids,
+        arrive: d.arrive,
+        leave: d.leave,
+        travel_minutes: d.travel,
+        over_minutes: d.over,
+        next_fixed: d.next ? `${d.next.name} ${d.next.start}` : null,
+        adjustable_place_ids: [...new Set(adjust)],
+        suggested_action: overflowAction(d.adjust),
+        message: issue.message,
+      });
+      continue;
+    }
+    entries.push({
+      ...base,
+      ...(issue.name !== undefined ? { name: issue.name } : {}),
+      ...(issue.ids ? { ids: issue.ids } : {}),
+      message: issue.message,
+      suggested_action: issue.code === "DUPLICATE_PLACE" && issue.ids?.[0] ? `${ACTIONS.DUPLICATE_PLACE}（已有地點的 id：${issue.ids.join("、")}）` : ACTIONS[issue.code],
+    });
+  }
+  const failed = input.issues.length > 0 || (input.parseIssues ?? []).length > 0;
+  return { validation: { status: failed ? "failed" : input.warnings.length > 0 ? "needs_review" : "passed", revision: input.revision, errors: entries } };
 }
 
 // ---------- AI 填寫的提醒 ----------

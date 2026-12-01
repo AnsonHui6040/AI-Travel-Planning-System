@@ -81,6 +81,8 @@ export const tripRow = z.strictObject({
   reverify_enabled: z.boolean(),
   // 決策 0010：成員已手動排過每日行程；之後草案日只顯示資料庫中的排程，不再自動排入
   manual_schedule: z.boolean(),
+  // 決策 0013 E：設定檔的修訂號（可匯出的內容改變時加一，與 current_version 分開）
+  revision: int(1, 2_000_000_000),
 });
 
 export const tripMemberRow = z.strictObject({
@@ -215,6 +217,9 @@ export const itineraryItemRow = z.strictObject({
   // 決策 0013 A：再訪指向地點那一列（地點本身為 null），建立後不可修改；visit_note 為這次造訪的說明
   visit_of: nullable(uuid),
   visit_note: nullable(text(LIMITS.visitNote)),
+  // 決策 0013 E：優先順序與最短停留（排不下時的刪減與縮短順序）
+  place_priority: E.placePriority,
+  min_stay_minutes: nullable(int(LIMITS.stayMinutes.min, LIMITS.stayMinutes.max)),
 });
 
 export const dayRow = z.strictObject({

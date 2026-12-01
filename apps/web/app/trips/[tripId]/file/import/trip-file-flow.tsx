@@ -4,6 +4,8 @@ import { FIELD_LABELS, type DiffEntry, type DiffSection } from "@atps/core";
 import Link from "next/link";
 import { useState, useTransition } from "react";
 import { SafeLink } from "../../../../../components/safe-markdown";
+import { copyText } from "../../../../../lib/copy-text";
+import { REPORT_PROMPT } from "../../../../../lib/trip-file-guide";
 import type { ConfirmResult, PreviewResult } from "../../../../../lib/server/trip-file-core";
 import { confirmTripFileAction, previewTripFileAction } from "../actions";
 
@@ -11,6 +13,7 @@ import { confirmTripFileAction, previewTripFileAction } from "../actions";
 // 差異只存在畫面的狀態；確認時伺服器重新解析與計算，只套用勾選的 key。刪除預設不勾選，勾選後送出前再確認。
 // 檔案內容一律當資料顯示（React 文字節點；連結經 SafeLink）。換畫面時切換的按鈕給不同 key
 // 決策 0013 A：可能重複（只有名稱相同）的項目在詳情選擇更新或新增，伺服器以選擇重新計算差異；未選擇時不能套用
+// 決策 0013 C：檔案錯誤與需要注意的差異（較舊的修訂、可能重複）附驗證報告，「複製給 AI」複製報告與修改的指令
 
 type Step = "input" | "diff" | "done";
 type Mode = Extract<PreviewResult, { state: "ok" }>["mode"];
@@ -45,6 +48,9 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
   const [open, setOpen] = useState<string | null>(null);
   const [result, setResult] = useState<ConfirmResult | null>(null);
   const [choices, setChoices] = useState<Record<string, string>>({});
+  const [report, setReport] = useState<string | null>(null);
+  const [warnings, setWarnings] = useState<string[]>([]);
+  const [copyLabel, setCopyLabel] = useState("複製給 AI");
   const [pending, startTransition] = useTransition();
 
   if (step === "input") {
@@ -93,6 +99,11 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
           ) : null}
         </div>
         <div className="screen-actions">
+          {report && issues.length > 0 ? (
+            <button key="copy-report" className="secondary" type="button" onClick={() => setCopyLabel(copyText(REPORT_PROMPT + report) ? "已複製" : "複製失敗")}>
+              {copyLabel}
+            </button>
+          ) : null}
           <button
             key="check"
             className="primary"
@@ -101,11 +112,17 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
             onClick={() =>
               startTransition(async () => {
                 setIssues([]);
+                setReport(null);
+                setCopyLabel("複製給 AI");
                 const r = await previewTripFileAction({ tripId, text });
-                if (r.state === "invalid") setIssues(r.issues);
-                else if (r.state === "error") setIssues([r.message]);
+                if (r.state === "invalid") {
+                  setIssues(r.issues);
+                  setReport(r.report);
+                } else if (r.state === "error") setIssues([r.message]);
                 else {
                   setChoices({});
+                  setReport(r.report);
+                  setWarnings(r.warnings);
                   setEntries(r.entries);
                   setSelected(new Set(r.entries.filter((e) => e.defaultSelected && e.disabled === null).map((e) => e.key)));
                   setBaseVersion(r.baseVersion);
@@ -177,6 +194,8 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
       }
       const before = new Set(entries.map((e) => e.key));
       setChoices(next);
+      setReport(r.report);
+      setWarnings(r.warnings);
       setEntries(r.entries);
       setSelected((s) => new Set(r.entries.filter((e) => e.disabled === null && (before.has(e.key) ? s.has(e.key) : e.defaultSelected)).map((e) => e.key)));
       setBaseVersion(r.baseVersion);
@@ -185,10 +204,11 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
     });
   }
   // 勾選了刪除時，送出前再確認一次
+  const stale = warnings.find((w) => w.includes("版"));
   function apply() {
-    if (removing > 0 && !window.confirm(`會刪除 ${removing} 項，確定套用？`)) return;
+    if (removing > 0 && !window.confirm(stale ? `${stale}。會刪除 ${removing} 項，確定套用？` : `會刪除 ${removing} 項，確定套用？`)) return;
     startTransition(async () => {
-      const r = await confirmTripFileAction({ tripId, text, baseVersion, selected: [...selected], choices });
+      const r = await confirmTripFileAction({ tripId, text, baseVersion, selected: [...selected], choices, staleConfirmed: removing > 0 && stale !== undefined });
       setResult(r);
       if (r.ok) setStep("done");
     });
@@ -250,8 +270,17 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
             <p role="status" className="error">
               {undecided} 項可能重複，尚未選擇更新或新增
             </p>
+          ) : stale ? (
+            <p role="status" className="error">
+              {stale}
+            </p>
           ) : null}
           <div className="screen-actions">
+            {report ? (
+              <button key="copy-report" className="secondary" type="button" onClick={() => setCopyLabel(copyText(REPORT_PROMPT + report) ? "已複製" : "複製失敗")}>
+                {copyLabel}
+              </button>
+            ) : null}
             <button
               key="apply"
               className="primary"

@@ -13,6 +13,8 @@ export const verificationStatus = z.enum(["verified", "partially_verified", "unv
 export const itemOrigin = z.enum(["ai", "user"]);
 // 決策 0012：資料由誰填寫。ai 為設定檔中有來源或查詢日期的紀錄（使用者交給自己的對話 AI 查詢後匯入）
 export const itemFilledBy = z.enum(["user", "ai"]);
+// 決策 0013 E：地點的優先順序（必去、想去、可刪）
+export const placePriority = z.enum(["required", "preferred", "optional"]);
 export const sourceGrade = z.enum([
   "facility_official",
   "official_transport_tourism",

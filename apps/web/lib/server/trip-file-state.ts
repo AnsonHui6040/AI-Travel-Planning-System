@@ -30,7 +30,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
   const { data: auth } = await session.auth.getUser();
   if (!auth.user) return null;
   const [{ data: trip }, { data: member }, { data: stored }] = await Promise.all([
-    session.from("trips").select("id, name, destination, timezone, status").eq("id", tripId).maybeSingle(),
+    session.from("trips").select("id, name, destination, timezone, status, revision").eq("id", tripId).maybeSingle(),
     session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", auth.user.id).maybeSingle(),
     session.from("trip_baselines").select("data, confirmed_at").eq("trip_id", tripId).eq("version", 1).maybeSingle(),
   ]);
@@ -44,7 +44,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     session
       .from("itinerary_items")
       .select(
-        "id, name_zh, type, maps_url, place_id, address, coord_lat, coord_lng, coord_fetched_at, suggested_stay_minutes, availability, area, reservation_requirement, note, source_url, checked_at, filled_by, visit_of, visit_note, created_at",
+        "id, name_zh, type, maps_url, place_id, address, coord_lat, coord_lng, coord_fetched_at, suggested_stay_minutes, availability, area, reservation_requirement, note, source_url, checked_at, filled_by, visit_of, visit_note, place_priority, min_stay_minutes, created_at",
       )
       .eq("trip_id", tripId)
       .in("lifecycle_status", PLACE_STATES)
@@ -55,7 +55,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     session.from("bookings").select("id, kind, title, starts_at, ends_at, timezone, location, note, item_id, buffer_minutes").eq("trip_id", tripId).order("starts_at").limit(300),
     session.from("checklists").select("id, kind, title, created_at").eq("trip_id", tripId).order("created_at").limit(30),
     session.from("checklist_items").select("id, list_id, text, checked, created_at").eq("trip_id", tripId).order("created_at").limit(2000),
-    session.from("travel_legs").select("from_item_id, to_item_id, minutes").eq("trip_id", tripId).limit(500),
+    session.from("travel_legs").select("from_item_id, to_item_id, mode, minutes").eq("trip_id", tripId).limit(500),
     session.from("mobility_segments").select("from_item_id, to_item_id, estimates").eq("trip_id", tripId).limit(500),
     new SupabaseSensitiveFields(session).listForTrip(tripId).catch(() => []),
   ]);
@@ -85,6 +85,8 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
       address: scrubOrNull(r.address)?.slice(0, 200) ?? null,
       coords: r.coord_lat !== null && r.coord_lng !== null && fresh(r.coord_fetched_at) ? { lat: Number(r.coord_lat), lng: Number(r.coord_lng) } : null,
       visitNote: scrubOrNull(r.visit_note)?.slice(0, 80) ?? null,
+      priority: r.place_priority === "required" || r.place_priority === "optional" ? r.place_priority : "preferred",
+      minStayMinutes: typeof r.min_stay_minutes === "number" ? r.min_stay_minutes : null,
     };
   });
   const placeIds = new Set(places.map((p) => p.id));
@@ -94,12 +96,19 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
   const exported = new Set([...placeIds, ...visits.map((v) => v.id)]);
 
   const legs = new Map<string, number>();
-  for (const l of legRows ?? []) legs.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, legGapMinutes({ source: "user", minutes: Number(l.minutes) }));
+  const modes = new Map<string, string>();
+  for (const l of legRows ?? []) {
+    legs.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, legGapMinutes({ source: "user", minutes: Number(l.minutes) }));
+    if (typeof l.mode === "string") modes.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, l.mode);
+  }
   for (const s of segmentRows ?? []) {
     const estimates = storedMobilityEstimate.array().safeParse(s.estimates);
     const best = estimates.success ? estimates.data[0] : undefined;
     const key = `${String(s.from_item_id)}>${String(s.to_item_id)}`;
-    if (best && !legs.has(key)) legs.set(key, best.total_minutes);
+    if (best && !legs.has(key)) {
+      legs.set(key, best.total_minutes);
+      modes.set(key, best.mode);
+    }
   }
 
   const baseline: TripBaselineData = parsedBaseline.data;
@@ -110,6 +119,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
       destination: scrubOrNull(trip.destination)?.slice(0, 120) ?? null,
       timezone: String(trip.timezone),
       status: edit.tripStatus,
+      revision: typeof trip.revision === "number" ? trip.revision : 1,
     },
     baseline,
     places,
@@ -136,6 +146,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
         .map((i) => ({ id: String(i.id), text: scrub(String(i.text)).slice(0, 120), checked: i.checked === true })),
     })),
     gap: (from, to) => legs.get(`${from}>${to}`) ?? legs.get(`${to}>${from}`) ?? DEFAULT_TRAVEL_MINUTES,
+    legMode: (from, to) => modes.get(`${from}>${to}`) ?? modes.get(`${to}>${from}`) ?? null,
   };
   const role = member.role === "owner" ? "owner" : member.role === "companion" ? "companion" : "viewer";
   return { state, edit, shortTripId: String(trip.id).replace(/-/g, "").slice(0, 8), role };
