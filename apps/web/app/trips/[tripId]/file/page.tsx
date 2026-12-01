@@ -50,7 +50,12 @@ export default async function TripFilePage({ params }: { params: Promise<{ tripI
       <header className="screen-head">
         {back}
         <h1>設定檔</h1>
-        <p>{state.trip.name}</p>
+        <div className="file-head-line">
+          <p>{state.trip.name}</p>
+          <Link className="guide-link" href={`/trips/${tripId}/file/guide`}>
+            格式說明
+          </Link>
+        </div>
       </header>
       <div className="screen-body">
         <ul aria-label="檔案內容" className="rows file-summary">

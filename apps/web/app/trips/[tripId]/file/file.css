@@ -141,3 +141,51 @@
     display: none;
   }
 }
+
+/* 標題列：行程名稱與格式說明連結 */
+.trip-file .file-head-line {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.trip-file .guide-link {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-height: var(--control);
+  color: var(--text);
+  font-weight: 500;
+}
+
+.trip-file .guide-link::after {
+  content: "";
+  position: absolute;
+  inset: calc((var(--control) - var(--hit)) / 2) 0;
+}
+
+/* 格式說明：每個區塊一列，欄位寫在第二行 */
+.trip-file .guide-sections .row {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.trip-file .guide-fields {
+  grid-column: 1 / -1;
+  font-size: var(--fs-small);
+  color: var(--muted);
+}
+
+.trip-file .guide-title {
+  margin: 1rem 0 0.25rem;
+  font-size: var(--fs-h3);
+}
+
+.trip-file .guide-rules {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}

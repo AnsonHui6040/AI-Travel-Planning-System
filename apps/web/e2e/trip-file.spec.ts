@@ -103,6 +103,25 @@ test("規劃中：下載、修改、匯入、差異、取消個別項目、套�
   await expectNoScroll(page, "設定檔");
   await capture(page, "export");
 
+  // 格式說明另開一頁；「複製給 AI」複製指令與整份檔案
+  await page.getByRole("link", { name: "格式說明" }).click();
+  await expect(page.getByRole("heading", { name: "設定檔格式" })).toBeVisible();
+  const sections = page.getByRole("list", { name: "檔案區塊" });
+  for (const key of ["trip", "bookings", "places", "days", "checklists"]) await expect(sections).toContainText(key);
+  await expect(page.getByRole("list", { name: "規則" })).toContainText("id");
+  await expectNoScroll(page, "格式說明");
+  await capture(page, "guide");
+  await page.getByRole("link", { name: "設定檔", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "設定檔" })).toBeVisible();
+  await page.context().grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "複製給 AI" }).click();
+  await expect(page.getByRole("button", { name: "已複製" })).toBeVisible();
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).toMatch(/^以下是我的旅行行程設定檔/);
+  expect(copied).toContain("我的要求：");
+  expect(copied).toContain("version: 1");
+  expect(copied).toContain("淺草寺");
+
   const text = await download(page);
   expect(text).toContain("給 AI 的說明");
   expect(text).toContain("淺草寺");
