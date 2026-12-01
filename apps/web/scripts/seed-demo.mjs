@@ -38,7 +38,7 @@ if (host !== "localhost" && host !== "127.0.0.1") {
 const admin = createClient(url, key, { auth: { persistSession: false } });
 
 async function findUser() {
-  for (let page = 1; page <= 20; page++) {
+  for (let page = 1; page <= 1000; page++) {
     const { data, error } = await admin.auth.admin.listUsers({ page, perPage: 200 });
     if (error) throw new Error("讀取使用者失敗");
     const user = data.users.find((u) => (u.email ?? "").toLowerCase() === email);
