@@ -82,6 +82,8 @@ const validItem = {
   checked_at: null,
   visit_of: null,
   visit_note: null,
+  place_priority: "preferred",
+  min_stay_minutes: null,
   created_at: "2026-11-23T10:00:00+09:00",
 };
 

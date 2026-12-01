@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { BOOKING_LIMITS } from "./bookings";
 import { LIMITS, hhmm, httpsUrl, ianaTimezone, isoDate, text } from "./common";
-import { bookingKind, checklistKind, itemType, reservationRequirement } from "./enums";
+import { bookingKind, checklistKind, itemType, placePriority, reservationRequirement } from "./enums";
 import { googleMapsUrl, placeId } from "./maps-url";
 
 // 決策 0012：行程設定檔（YAML）。App 匯出整個行程，使用者交給自己的對話 AI 修改後以同一份檔案匯入。
@@ -108,6 +108,9 @@ export const filePlace = z.strictObject({
   // 查詢資料時的來源與日期；有其一即標示「AI 填寫」
   source: optionalNullable(httpsUrl),
   checked: optionalNullable(isoDate),
+  // 決策 0013 E：優先順序（required 必去、preferred 想去、optional 可刪）與最短停留
+  priority: placePriority.optional(),
+  min_stay_minutes: optionalNullable(z.int().min(LIMITS.stayMinutes.min).max(LIMITS.stayMinutes.max)),
 });
 
 const placeRef = z.string().min(1).max(LIMITS.nameZh);
@@ -140,6 +143,8 @@ export const fileChecklist = z.strictObject({
 
 export const tripFile = z.strictObject({
   version: z.literal(TRIP_FILE_VERSION),
+  // 決策 0013 E：行程的修訂號（與格式的 version 分開）；沒有時視為較舊的檔案
+  revision: z.int().min(1).optional(),
   trip: fileTrip,
   lodgings: z.array(fileLodging).max(TRIP_FILE_LIMITS.lodgings).optional(),
   fixed_activities: z.array(fileFixedActivity).max(TRIP_FILE_LIMITS.fixedActivities).optional(),
@@ -147,6 +152,8 @@ export const tripFile = z.strictObject({
   places: z.array(filePlace).max(TRIP_FILE_LIMITS.places),
   days: z.array(fileDay).max(TRIP_FILE_LIMITS.days),
   checklists: z.array(fileChecklist).max(TRIP_FILE_LIMITS.checklists),
+  // 決策 0013 D：App 計算的每日時間（唯讀，匯入時忽略）
+  schedule: z.unknown().optional(),
 });
 
 export type TripFile = z.infer<typeof tripFile>;

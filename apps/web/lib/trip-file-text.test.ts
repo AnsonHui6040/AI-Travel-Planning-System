@@ -1,7 +1,7 @@
 import { diffTripFile, exportTripFile, type FileState } from "@atps/core";
 import { describe, expect, it } from "vitest";
 import { Document, parse } from "yaml";
-import { describeIssue, parseTripFileText, stringifyTripFile, TRIP_FILE_HEADER } from "./trip-file-text";
+import { describeIssue, parseTripFileText, stringifyReport, stringifyTripFile, TRIP_FILE_HEADER } from "./trip-file-text";
 
 // 決策 0012：YAML 文字。匯出附規則與給 AI 的說明；匯入時拒絕不安全的 YAML，錯誤指出行與欄位
 
@@ -46,6 +46,34 @@ const state: FileState = {
   gap: () => 30,
 };
 
+describe("決策 0013 的規則、唯讀排程與驗證報告", () => {
+  it("檔案開頭第 15 條之後有約 8 條規則：沿用 id、再訪寫 note、先排固定活動與航班、以 schedule 為準、刪減順序、不刪 required、修正報告、無法解決時加註解", () => {
+    const rules = TRIP_FILE_HEADER.split("\n").filter((l) => /^# (1[6-9]|2[0-9])\. /.test(l));
+    expect(rules.length).toBeGreaterThanOrEqual(8);
+    const text = rules.join("\n");
+    for (const word of ["沿用", "note", "航班", "schedule", "optional", "required", "validation", "註解"]) expect(text).toContain(word);
+  });
+
+  it("revision、min_stay_minutes 沒有引號時是數字；schedule 是唯讀的（任何內容都忽略）", () => {
+    const text = stringifyTripFile(exportTripFile({ ...state, trip: { ...state.trip, revision: 9 } }));
+    expect(text).toMatch(/^revision: 9$/m);
+    expect(text).toContain("schedule:");
+    const edited = text.replace("min_stay_minutes: null", "min_stay_minutes: 30").replace(/^schedule:[\s\S]*$/m, "schedule: \"亂寫\"\n");
+    const parsed = parseTripFileText(edited);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) return;
+    expect(parsed.file.revision).toBe(9);
+    expect(parsed.file.places[0]?.min_stay_minutes).toBe(30);
+  });
+
+  it("驗證報告是 YAML 區塊，以 validation 開頭", () => {
+    const text = stringifyReport({ validation: { status: "failed", revision: { file: 3, current: 5 }, errors: [{ code: "UNKNOWN_ID", message: "找不到", line: 12, suggested_action: "保留 id" }] } });
+    expect(text).toMatch(/^validation:\n {2}status: "failed"/);
+    expect(text).toContain('code: "UNKNOWN_ID"');
+    expect(text).toContain("line: 12");
+  });
+});
+
 describe("匯出的 YAML", () => {
   it("開頭是規則與給 AI 的說明；時間與容易被誤判的文字加上引號", () => {
     const text = stringifyTripFile(exportTripFile(state));
@@ -61,7 +89,7 @@ describe("匯出的 YAML", () => {
     expect(parsed.ok).toBe(true);
     if (!parsed.ok) return;
     const result = diffTripFile(state, parsed.file, { today: "2026-12-01", role: "owner" });
-    expect(result).toEqual({ ok: true, entries: [] });
+    expect(result).toMatchObject({ ok: true, entries: [] });
   });
 });
 
@@ -139,7 +167,7 @@ describe("匯入的 YAML 是外部資料", () => {
     if (!parsed.ok) return;
     expect(parsed.file.places[0]?.id).toBe("01234567");
     expect(parsed.file.days?.[0]?.places).toEqual(["01234567"]);
-    expect(diffTripFile(digits, parsed.file, { today: "2026-12-01", role: "owner" })).toEqual({ ok: true, entries: [] });
+    expect(diffTripFile(digits, parsed.file, { today: "2026-12-01", role: "owner" })).toMatchObject({ ok: true, entries: [] });
   });
 
   it("數字欄位（version、stay_minutes、buffer_minutes）沒有引號時是數字", () => {

@@ -198,3 +198,13 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 每個航班起飛前 120 分鐘報到，可在每筆航班預訂修改 | 0013-B | `packages/core/src/bookings.test.ts`；`apps/web/lib/server/bookings-core.test.ts`；pgTAP `supabase/tests/33_flight_buffer.test.sql`；E2E `apps/web/e2e/flight-day.spec.ts` | 已驗收 |
 | 離開的航班之後不排地點，排不下的列出（FLIGHT_BUFFER）；行程中的航班降落後繼續排 | 0013-B | `packages/core/src/trip-file.test.ts`；E2E | 已驗收 |
 | 固定活動前後留下交通與緩衝，與 checkDay、草案、Incident、Morning Check 一致 | 0013-B | `trip-file.test.ts`；`bookings.test.ts`（`planFeasibleDays`）；`apps/web/lib/server/arrange-core.test.ts` | 已驗收 |
+
+## 決策 0013 C–F 驗證報告、匯出排程、修訂號、優先順序與 AI 規則
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 結構化的驗證報告（YAML、代碼、App 計算的數字、建議做法）與「複製給 AI」 | 0013-C | `packages/core/src/trip-file-report.test.ts`；`apps/web/lib/server/trip-file-core.test.ts`；E2E `apps/web/e2e/validation-report.spec.ts` | 已驗收 |
+| 唯讀的 schedule（匯出、匯入時忽略） | 0013-C | `trip-file-report.test.ts`；`apps/web/lib/trip-file-text.test.ts` | 已驗收 |
+| 修訂號（trigger 加一、較舊的檔案警告、刪除再確認） | 0013-C | pgTAP `supabase/tests/34_revision_priority.test.sql`；`trip-file-core.test.ts`；E2E | 已驗收 |
+| 優先順序與最短停留、排不下時的刪減順序 | 0013-C | `trip-file-report.test.ts`；pgTAP | 已驗收 |
+| 檔案開頭第 16–23 條、格式說明與複製指令同步 | 0013-C | `trip-file-text.test.ts`；E2E | 已驗收 |

@@ -1,6 +1,6 @@
-import { diffTripFile, editMode, memberChange, planTripFileApply, type ApplyPlan, type DiffEntry, type FileState } from "@atps/core";
+import { diffTripFile, editMode, memberChange, planTripFileApply, validationReport, type ApplyPlan, type DiffEntry, type FileState } from "@atps/core";
 import { changePayload, uuid, type ChangePayload, type TripFile, type TripFileData } from "@atps/schemas";
-import { describeIssue, fieldLabel, parseTripFileText } from "../trip-file-text";
+import { describeIssue, fieldLabel, parseTripFileText, stringifyReport, type TextIssue } from "../trip-file-text";
 import type { EditContext } from "./item-edit-core";
 
 // 決策 0012：設定檔匯入的 Server Action 邏輯（可測試；資料庫存取由 deps 提供）。
@@ -50,9 +50,10 @@ export interface TripFileDeps {
   logError: (message: string) => void;
 }
 
+// 決策 0013 C：report 是交給對話 AI 的驗證報告（YAML）；差異可以套用但需要注意時（較舊的修訂、可能重複）也有報告
 export type PreviewResult =
-  | { state: "ok"; entries: DiffEntry[]; baseVersion: number; mode: "none" | "direct" | "applied" | "proposal" }
-  | { state: "invalid"; issues: string[] }
+  | { state: "ok"; entries: DiffEntry[]; baseVersion: number; mode: "none" | "direct" | "applied" | "proposal"; warnings: string[]; report: string | null }
+  | { state: "invalid"; issues: string[]; report: string }
   | { state: "error"; message: string };
 
 export type ConfirmResult = { ok: true; mode: "none" | "direct" | "applied" | "proposal"; message: string; warnings: string[] } | { ok: false; message: string };
@@ -81,7 +82,7 @@ async function guard(deps: TripFileDeps, input: unknown) {
   if (!loaded) return { error: "找不到這個行程，或你不是成員" };
   if (loaded.role === "viewer") return { error: "只有 Owner 與 Companion 可以匯入" };
   const parsed = parseTripFileText(raw.text);
-  if (!parsed.ok) return { issues: parsed.issues.map(describeIssue) };
+  if (!parsed.ok) return { issues: parsed.issues.map(describeIssue), parseIssues: parsed.issues };
   return { tripId: tripId.data, loaded, parsed, raw, choices: choicesOf(raw.choices) };
 }
 
@@ -129,19 +130,29 @@ function modeOf(loaded: TripFileLoaded, plan: ApplyPlan): ApplyArgs["mode"] | "c
 export async function previewTripFile(deps: TripFileDeps, input: unknown): Promise<PreviewResult> {
   const g = await guard(deps, input);
   if ("error" in g) return { state: "error", message: g.error ?? "" };
-  if ("issues" in g) return { state: "invalid", issues: g.issues ?? [] };
+  if ("issues" in g) {
+    const report = validationReport({ issues: [], warnings: [], revision: { file: null, current: null }, parseIssues: (g.parseIssues ?? []).map(parseIssue) });
+    return { state: "invalid", issues: g.issues ?? [], report: stringifyReport(report) };
+  }
   const { loaded, parsed, choices } = g;
   const { data, codes } = split(parsed.file);
   const role = loaded.role === "owner" ? "owner" : "companion";
   const result = diffTripFile(loaded.state, data, { today: deps.today(), role, choices });
+  const revision = { file: data.revision ?? null, current: loaded.state.trip.revision ?? null };
   if (!result.ok) {
-    return { state: "invalid", issues: result.issues.map((i) => describeIssue({ line: parsed.lineOf(i.path), field: fieldLabel(i.path), message: i.message })) };
+    const report = validationReport({ issues: result.issues, warnings: [], revision, lineOf: parsed.lineOf });
+    return {
+      state: "invalid",
+      issues: result.issues.map((i) => describeIssue({ line: parsed.lineOf(i.path), field: fieldLabel(i.path), message: i.message })),
+      report: stringifyReport(report),
+    };
   }
   const entries = codeEntries(result.entries, loaded, data, codes);
   const plan = planTripFileApply(loaded.state, data, { selected: "all", today: deps.today(), newId: deps.newId, choices });
   const mode = plan.ok ? modeOf(loaded, plan.plan) : "none";
   if (mode === "closed") return { state: "error", message: "行程已結束，不能再匯入" };
-  return { state: "ok", entries, baseVersion: loaded.edit.baseVersion, mode };
+  const report = result.warnings.length > 0 ? stringifyReport(validationReport({ issues: [], warnings: result.warnings, revision: result.revision, lineOf: parsed.lineOf })) : null;
+  return { state: "ok", entries, baseVersion: loaded.edit.baseVersion, mode, warnings: result.warnings.map((w) => w.message), report };
 }
 
 export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promise<ConfirmResult> {
@@ -168,6 +179,11 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
   const allowed = new Set(entries.filter((e) => e.disabled === null).map((e) => e.key));
   const selected = new Set(selectedRaw.filter((k) => allowed.has(k)));
   if (selected.size === 0) return { ok: false, message: "沒有勾選要套用的項目" };
+  // 決策 0013 E：較舊的檔案勾選了刪除時，需要另外確認
+  const stale = diff.warnings.find((w) => w.code === "STALE_REVISION");
+  if (stale && raw.staleConfirmed !== true && entries.some((e) => e.action === "remove" && selected.has(e.key))) {
+    return { ok: false, message: `檔案比目前的行程舊，套用刪除前請再確認（${stale.message}）` };
+  }
 
   const planned = planTripFileApply(loaded.state, data, { selected, today: deps.today(), newId: deps.newId, choices, requireChoices: true });
   if (!planned.ok) return { ok: false, message: planned.issues[0]?.message ?? "檔案內容不正確" };
@@ -224,4 +240,9 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
   const count = selected.size;
   const message = mode === "proposal" ? `已送出提案（${count} 項），批准後生效` : mode === "applied" ? `已套用 ${count} 項，其他成員會收到通知` : `已套用 ${count} 項`;
   return { ok: true, mode, message, warnings };
+}
+
+// YAML 與欄位格式的錯誤 → 驗證報告（沒有欄位的是 YAML 語法錯誤）
+function parseIssue(issue: TextIssue): { code: "INVALID_YAML" | "INVALID_FIELD"; line: number | null; field: string | null; message: string } {
+  return { code: issue.field === null ? "INVALID_YAML" : "INVALID_FIELD", line: issue.line, field: issue.field, message: issue.message };
 }
