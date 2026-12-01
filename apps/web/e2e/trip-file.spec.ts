@@ -63,7 +63,7 @@ const PLACE_ID = "ChIJ8T1GpMGOGGARDYGSgpooDWw";
 type FileDoc = { places: Array<Record<string, unknown>>; days: Array<{ date: string; places: string[] }> };
 
 async function download(page: Page): Promise<string> {
-  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("link", { name: "下載", exact: true }).click()]);
+  const [file] = await Promise.all([page.waitForEvent("download"), page.getByRole("button", { name: "下載", exact: true }).click()]);
   return readFile(await file.path(), "utf8");
 }
 
@@ -247,4 +247,43 @@ test("鎖定後：Owner 直接套用（一筆 Change Log），Companion 成為�
   expect((await listItemsAsAdmin(tripId))[0]?.note).toBe("Owner 的修改");
   expect(await countVersionsAsAdmin(tripId)).toBe(1);
   await otherContext.close();
+});
+
+test("手機經區域網路以 http 開啟：沒有剪貼簿 API、下載端點被拒時，仍可下載與複製", async ({ page, context, baseURL }) => {
+  const owner = await signInAsNewUser(context, baseURL ?? "");
+  const tripId = await createTrip(owner.userId, "http 下載");
+  await saveBaselineAsAdmin(tripId, baseline);
+  await markBaselineConfirmedAsAdmin(tripId);
+  await confirmTripAsAdmin(tripId);
+  const item = await createItem(tripId, { name_zh: "淺草寺" });
+  await setItemFieldsAsAdmin(item, { verification_status: "verified", lifecycle_status: "verified" });
+
+  // http 的區域網路位址不是安全環境：瀏覽器不帶 Sec-Fetch-Site（端點回應 403），也沒有 navigator.clipboard
+  await page.route(`**/api/trips/${tripId}/file`, (route) => route.fulfill({ status: 403, contentType: "application/json", body: '{"error":"來源不符"}' }));
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "clipboard", { value: undefined, configurable: true });
+    const original = document.execCommand.bind(document);
+    (window as unknown as { copied: string[] }).copied = [];
+    document.execCommand = (command: string, ...rest: unknown[]) => {
+      if (command === "copy") {
+        const active = document.activeElement as HTMLTextAreaElement | null;
+        (window as unknown as { copied: string[] }).copied.push(active?.value ?? "");
+        return true;
+      }
+      return original(command, ...(rest as [boolean, string]));
+    };
+  });
+
+  await page.goto(`/trips/${tripId}/file`);
+  const text = await download(page);
+  expect(text).toContain("version: 1");
+  expect(text).toContain("淺草寺");
+  expect(text).not.toContain("來源不符");
+
+  await page.getByRole("button", { name: "複製給 AI" }).click();
+  await expect(page.getByRole("button", { name: "已複製" })).toBeVisible();
+  const copied = await page.evaluate(() => (window as unknown as { copied: string[] }).copied);
+  expect(copied).toHaveLength(1);
+  expect(copied[0]).toMatch(/^以下是我的旅行行程設定檔/);
+  expect(copied[0]).toContain("淺草寺");
 });

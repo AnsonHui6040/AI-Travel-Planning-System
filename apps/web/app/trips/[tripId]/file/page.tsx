@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { AI_FILLED_STALE_DAYS, staleAiFilled } from "@atps/core";
+import { AI_FILLED_STALE_DAYS, exportTripFile, staleAiFilled } from "@atps/core";
 import { loadTripFileContext } from "../../../../lib/server/trip-file-state";
-import { CopyFileButton } from "./copy-file-button";
+import { stringifyTripFile, tripFileName } from "../../../../lib/trip-file-text";
+import { FileActions } from "./file-actions";
 import "./file.css";
 
 // 決策 0012：行程設定檔。下載（或複製）整個行程的 YAML，交給自己的對話 AI 修改後匯入。
@@ -69,15 +70,7 @@ export default async function TripFilePage({ params }: { params: Promise<{ tripI
           ))}
         </ul>
       </div>
-      <div className="screen-actions">
-        <CopyFileButton tripId={tripId} />
-        <Link className="secondary" href={`/trips/${tripId}/file/import`}>
-          匯入
-        </Link>
-        <a className="primary" href={`/api/trips/${tripId}/file`} download>
-          下載
-        </a>
-      </div>
+      <FileActions tripId={tripId} text={stringifyTripFile(exportTripFile(state))} fileName={tripFileName(state.trip.name)} />
     </main>
   );
 }

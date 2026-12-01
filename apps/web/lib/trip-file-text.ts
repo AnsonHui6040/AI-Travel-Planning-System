@@ -142,3 +142,8 @@ export function describeIssue(issue: TextIssue): string {
   const where = [issue.line !== null ? `第 ${issue.line} 行` : null, issue.field].filter(Boolean).join("，");
   return where ? `${where}：${issue.message}` : issue.message;
 }
+
+// 下載的檔名：行程名稱去掉檔名不允許的字元
+export function tripFileName(tripName: string): string {
+  return `${tripName.replace(/[\\/:*?"<>|\r\n]+/g, " ").trim() || "trip"}.yaml`;
+}
