@@ -59,6 +59,9 @@ export const userItemFields = z.strictObject({
   source_url: httpsUrl.nullable().optional(),
   checked_at: isoDate.nullable().optional(),
   filled_by: itemFilledBy.optional(),
+  // 決策 0013 A：再訪（同一個地點的另一次造訪）指向地點那一列；只在新增時填寫，之後不可修改。visit_note 為這次造訪的說明
+  visit_of: uuid.nullable().optional(),
+  visit_note: text(LIMITS.visitNote).nullable().optional(),
 });
 export type UserItemFields = z.infer<typeof userItemFields>;
 
@@ -81,7 +84,7 @@ const updateItem = z
   .strictObject({
     op: z.literal("update_item"),
     itemId: uuid,
-    fields: userItemFields.partial(),
+    fields: userItemFields.omit({ visit_of: true }).partial(),
   })
   .refine((o) => Object.keys(o.fields).length > 0, "沒有要修改的欄位");
 

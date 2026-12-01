@@ -178,3 +178,15 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 出發時間重排（停留＋交通＋withBuffer、固定活動與預訂不移動、checkDay 只提示；Owner 套用、Companion 提案） | 0012-B | `apps/web/lib/server/arrange-core.test.ts`；`trip-file.test.ts`（`dayPlacements`）；E2E | 已驗收 |
 | 依地區排序（地區文字或 T27 分區，不呼叫 Google） | 0012-B | `arrange.test.ts`；`arrange-core.test.ts`；E2E | 已驗收 |
 | 真機：分享 Google Maps 連結、時間選擇器 | 0012-B | `docs/verification/0012-B.md` AF-R1、AF-R2 | TBD |
+
+## 決策 0013 A 匯入的身分與再訪
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 地點有永久 id；改名、改連結、停留或日期不變 | 0013-A | `packages/core/src/trip-file.test.ts`（改名的地點） | 已驗收 |
+| 沒有 id 的地點依 place_id、連結、地址、30 日內座標與名稱比對；只有名稱相同時為可能重複，使用者選更新或新增 | 0013-A | `packages/core/src/place-match.test.ts`；`trip-file.test.ts`；`apps/web/lib/server/trip-file-core.test.ts`；E2E `apps/web/e2e/import-identity.spec.ts` | 已驗收 |
+| 同一份檔案重複匯入沒有差異（地點、再訪、預訂、清單、清單項目） | 0013-A | `trip-file.test.ts`（模擬寫回後再匯入）；E2E | 已驗收 |
+| 地點與造訪分開：同一個地點排在不同天；同一天再訪要有 note；再訪的移動與刪除 | 0013-A | `trip-file.test.ts`；pgTAP `supabase/tests/32_place_visits.test.sql`；E2E | 已驗收 |
+| `visit_of` 只能指向同一行程的地點、不可修改；地點欄位同步到每一次造訪 | 0013-A | pgTAP `32_place_visits.test.sql` | 已驗收 |
+| 失敗的匯入不留下部分資料；同一個確認送出兩次不重複新增 | 0013-A | pgTAP `32_place_visits.test.sql`、`31_trip_file.test.sql` | 已驗收 |
+| 預訂（類型＋開始＋標題）、清單（類型＋標題）、清單項目（文字）的比對 | 0013-A | `trip-file.test.ts` | 已驗收 |

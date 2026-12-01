@@ -10,6 +10,7 @@ import { confirmTripFileAction, previewTripFileAction } from "../actions";
 // 決策 0012：匯入設定檔的三個畫面（同一個網址）：貼上或選擇檔案 → 差異 → 完成。
 // 差異只存在畫面的狀態；確認時伺服器重新解析與計算，只套用勾選的 key。刪除預設不勾選，勾選後送出前再確認。
 // 檔案內容一律當資料顯示（React 文字節點；連結經 SafeLink）。換畫面時切換的按鈕給不同 key
+// 決策 0013 A：可能重複（只有名稱相同）的項目在詳情選擇更新或新增，伺服器以選擇重新計算差異；未選擇時不能套用
 
 type Step = "input" | "diff" | "done";
 type Mode = Extract<PreviewResult, { state: "ok" }>["mode"];
@@ -43,6 +44,7 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
   const [mode, setMode] = useState<Mode>("none");
   const [open, setOpen] = useState<string | null>(null);
   const [result, setResult] = useState<ConfirmResult | null>(null);
+  const [choices, setChoices] = useState<Record<string, string>>({});
   const [pending, startTransition] = useTransition();
 
   if (step === "input") {
@@ -103,6 +105,7 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
                 if (r.state === "invalid") setIssues(r.issues);
                 else if (r.state === "error") setIssues([r.message]);
                 else {
+                  setChoices({});
                   setEntries(r.entries);
                   setSelected(new Set(r.entries.filter((e) => e.defaultSelected && e.disabled === null).map((e) => e.key)));
                   setBaseVersion(r.baseVersion);
@@ -162,11 +165,30 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
     .filter((g) => g.items.length > 0);
   const count = selected.size;
   const removing = removals.filter((e) => selected.has(e.key)).length;
+  const undecided = entries.filter((e) => e.match && e.match.choice === null && selected.has(e.key)).length;
+  // 可能重複：以選擇重新計算差異，保留其他項目的勾選
+  function choose(key: string, value: string) {
+    const next = { ...choices, [key]: value };
+    startTransition(async () => {
+      const r = await previewTripFileAction({ tripId, text, choices: next });
+      if (r.state !== "ok") {
+        setResult({ ok: false, message: r.state === "invalid" ? (r.issues[0] ?? "檔案內容不正確") : r.message });
+        return;
+      }
+      const before = new Set(entries.map((e) => e.key));
+      setChoices(next);
+      setEntries(r.entries);
+      setSelected((s) => new Set(r.entries.filter((e) => e.disabled === null && (before.has(e.key) ? s.has(e.key) : e.defaultSelected)).map((e) => e.key)));
+      setBaseVersion(r.baseVersion);
+      setMode(r.mode);
+      setResult(null);
+    });
+  }
   // 勾選了刪除時，送出前再確認一次
   function apply() {
     if (removing > 0 && !window.confirm(`會刪除 ${removing} 項，確定套用？`)) return;
     startTransition(async () => {
-      const r = await confirmTripFileAction({ tripId, text, baseVersion, selected: [...selected] });
+      const r = await confirmTripFileAction({ tripId, text, baseVersion, selected: [...selected], choices });
       setResult(r);
       if (r.ok) setStep("done");
     });
@@ -208,8 +230,8 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
                           />
                           <button className="ghost diff-open" type="button" aria-current={open === e.key ? "true" : undefined} onClick={() => setOpen(e.key)}>
                             <span className="row-name">{titleOf(e)}</span>
-                            <span className={e.action === "remove" || e.disabled ? "row-meta risk" : "row-meta"}>
-                              {e.aiFilled ? <span className="tag">AI 填寫</span> : null} {e.disabled ?? ACTION_LABELS[e.action]}
+                            <span className={e.action === "remove" || e.disabled || (e.match && e.match.choice === null) ? "row-meta risk" : "row-meta"}>
+                              {e.aiFilled ? <span className="tag">AI 填寫</span> : null} {e.disabled ?? (e.match?.choice === null ? "可能重複" : ACTION_LABELS[e.action])}
                             </span>
                           </button>
                         </div>
@@ -224,13 +246,17 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
             <p role="status" className="error">
               {result.message}
             </p>
+          ) : undecided > 0 ? (
+            <p role="status" className="error">
+              {undecided} 項可能重複，尚未選擇更新或新增
+            </p>
           ) : null}
           <div className="screen-actions">
             <button
               key="apply"
               className="primary"
               type="button"
-              disabled={pending || count === 0}
+              disabled={pending || count === 0 || undecided > 0}
               onClick={apply}
             >
               {pending ? "套用中…" : mode === "proposal" ? `送出提案（${count} 項）` : `套用 ${count} 項`}
@@ -253,6 +279,25 @@ export function TripFileFlow({ tripId, tripName }: { tripId: string; tripName: s
                 </p>
               ) : null}
               {current.disabled ? <p className="error">{current.disabled}</p> : null}
+              {current.match ? (
+                <div className="match-choice" role="group" aria-label="可能重複">
+                  {current.match.candidates.map((c) => (
+                    <button
+                      key={`update-${c.id}`}
+                      className="secondary"
+                      type="button"
+                      aria-pressed={current.match?.choice === c.id}
+                      disabled={pending}
+                      onClick={() => choose(current.key, c.id)}
+                    >
+                      更新「{c.name}」
+                    </button>
+                  ))}
+                  <button key="add" className="secondary" type="button" aria-pressed={current.match.choice === "add"} disabled={pending} onClick={() => choose(current.key, "add")}>
+                    新增
+                  </button>
+                </div>
+              ) : null}
               <dl className="diff-fields">
                 {current.fields.map((f, k) => (
                   <div key={`${f.field}-${k}`} className="diff-field">

@@ -1,5 +1,5 @@
 import "server-only";
-import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type StatePlace } from "@atps/core";
+import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type StatePlace, type StateVisit } from "@atps/core";
 import { SupabaseSensitiveFields } from "@atps/db";
 import { availabilitySlot, storedMobilityEstimate, tripBaselineData, uuid, type TripBaselineData } from "@atps/schemas";
 import { buildImportPayload } from "@atps/security";
@@ -11,9 +11,11 @@ import { createSupabaseServerClient } from "./supabase";
 // 匯出的是整個行程中可以排入的地點（已核實、部分核實或使用者確認的 Primary）；未核實的 AI 研究候選不在檔案中，匯入時也不受影響。
 // 檔案會交給使用者的對話 AI：自由文字以 buildImportPayload 的規則移除全名、電話、電子郵件（S-07）。
 // 差異以同一份處理過的狀態比較，因此未修改的檔案再匯入時沒有差異，也不會把移除標記寫回。
+// 決策 0013 A：地點是 visit_of 為空的列，再訪（visit_of 指向地點）只出現在每日；座標只在 30 日內（D28）才讀出，只用於比對。
 
 const PLACE_STATES = ["candidate", "pending_verification", "verified", "approved", "locked", "change_proposed", "modified"];
 const USABLE = ["verified", "partially_verified", "user_confirmed"];
+const COORD_DAYS = 30;
 
 export interface TripFileContext {
   state: FileState;
@@ -41,7 +43,9 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
   const [{ data: rows }, { data: bookingRows }, { data: listRows }, { data: listItemRows }, { data: legRows }, { data: segmentRows }, sensitive] = await Promise.all([
     session
       .from("itinerary_items")
-      .select("id, name_zh, type, maps_url, place_id, suggested_stay_minutes, availability, area, reservation_requirement, note, source_url, checked_at, filled_by, created_at")
+      .select(
+        "id, name_zh, type, maps_url, place_id, address, coord_lat, coord_lng, coord_fetched_at, suggested_stay_minutes, availability, area, reservation_requirement, note, source_url, checked_at, filled_by, visit_of, visit_note, created_at",
+      )
       .eq("trip_id", tripId)
       .in("lifecycle_status", PLACE_STATES)
       .in("verification_status", USABLE)
@@ -60,7 +64,9 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
   const scrub = (text: string) => buildImportPayload(text, { knownValues: known }).text || text;
   const scrubOrNull = (text: unknown) => (typeof text === "string" && text !== "" ? scrub(text) : null);
 
-  const places: StatePlace[] = (rows ?? []).map((r) => {
+  const fresh = (fetched: unknown) => typeof fetched === "string" && Date.now() - Date.parse(fetched) <= COORD_DAYS * 86_400_000;
+  const placeRows = (rows ?? []).filter((r) => r.visit_of === null);
+  const places: StatePlace[] = placeRows.map((r) => {
     const availability = availabilitySlot.array().safeParse(r.availability);
     return {
       id: String(r.id),
@@ -76,9 +82,16 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
       sourceUrl: (r.source_url as string | null) ?? null,
       checkedAt: (r.checked_at as string | null) ?? null,
       filledBy: r.filled_by === "ai" ? "ai" : "user",
+      address: scrubOrNull(r.address)?.slice(0, 200) ?? null,
+      coords: r.coord_lat !== null && r.coord_lng !== null && fresh(r.coord_fetched_at) ? { lat: Number(r.coord_lat), lng: Number(r.coord_lng) } : null,
+      visitNote: scrubOrNull(r.visit_note)?.slice(0, 80) ?? null,
     };
   });
-  const exported = new Set(places.map((p) => p.id));
+  const placeIds = new Set(places.map((p) => p.id));
+  const visits: StateVisit[] = (rows ?? [])
+    .filter((r) => r.visit_of !== null && placeIds.has(String(r.visit_of)))
+    .map((r) => ({ id: String(r.id), place: String(r.visit_of), note: scrubOrNull(r.visit_note)?.slice(0, 80) ?? null, stayMinutes: Number(r.suggested_stay_minutes) }));
+  const exported = new Set([...placeIds, ...visits.map((v) => v.id)]);
 
   const legs = new Map<string, number>();
   for (const l of legRows ?? []) legs.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, legGapMinutes({ source: "user", minutes: Number(l.minutes) }));
@@ -100,6 +113,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     },
     baseline,
     places,
+    visits,
     days: edit.days.map((d) => ({ date: d.date, status: d.status, placements: d.placements.filter((p) => exported.has(p.itemId)) })),
     bookings: (bookingRows ?? []).map((b) => ({
       id: String(b.id),

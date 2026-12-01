@@ -33,6 +33,8 @@ import { createSupabaseServerClient } from "./supabase";
 export interface CardItem {
   id: string;
   nameZh: string;
+  // 決策 0013 A：再訪（同一個地點的另一次造訪）的說明
+  visitNote: string | null;
   stayMinutes: number;
   verificationStatus: FeasibilityItem["verification_status"];
   atRisk: boolean;
@@ -169,7 +171,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
   const { data: rows, error } = await session
     .from("itinerary_items")
     .select(
-      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id, area, filled_by, source_url, checked_at, maps_url",
+      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id, area, filled_by, source_url, checked_at, maps_url, visit_note",
     )
     .eq("trip_id", tripId)
     .in("lifecycle_status", [...OPEN_STATES, ...SCHEDULED_STATES])
@@ -281,6 +283,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
     cards[id] = {
       id,
       nameZh: String(r.name_zh),
+      visitNote: (r.visit_note as string | null) ?? null,
       stayMinutes: Number(r.suggested_stay_minutes),
       verificationStatus: r.verification_status as FeasibilityItem["verification_status"],
       atRisk: r.at_risk === true,

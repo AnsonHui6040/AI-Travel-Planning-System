@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ScrollKeeper } from "../../../../components/scroll-keeper";
 import type { DayDraftView, DayView } from "../../../../lib/server/day-draft";
+import { visitLabel } from "../../../../lib/visit-label";
 
 // 行程分頁的當日清單：日期切換與每項一行（手機與 1024px 以上的左欄共用）
 
@@ -80,7 +81,7 @@ export function DayList({ tripId, view, day, currentItem }: { tripId: string; vi
             <li key={entry.item_id}>
               <Link href={`/trips/${tripId}/items/${entry.item_id}?date=${day.date}`} aria-current={currentItem === entry.item_id ? "page" : undefined}>
                 <span className="row-time">{entry.start}</span>
-                <span className="row-name">{item.nameZh}</span>
+                <span className="row-name">{visitLabel(item)}</span>
                 <span className={item.atRisk ? "row-meta risk" : "row-meta"}>{item.atRisk ? "At Risk" : STATUS_LABELS[item.verificationStatus]}</span>
               </Link>
             </li>

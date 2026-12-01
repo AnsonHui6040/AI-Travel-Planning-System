@@ -83,5 +83,7 @@ export const fullItem: Row<"itinerary_items"> = {
   filled_by: "user",
   source_url: null,
   checked_at: null,
+  visit_of: null,
+  visit_note: null,
   created_at: "2026-11-01T10:00:00+08:00",
 };

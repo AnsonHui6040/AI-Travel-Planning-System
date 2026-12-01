@@ -96,6 +96,8 @@ export const filePlace = z.strictObject({
   type: itemType.optional(),
   maps_url: optionalNullable(googleMapsUrl),
   place_id: optionalNullable(placeId),
+  // 決策 0013 A：地址（比對沒有 id 的地點時使用）
+  address: optionalNullable(text(LIMITS.address)),
   stay_minutes: z.int().min(LIMITS.stayMinutes.min).max(LIMITS.stayMinutes.max).optional(),
   opening_hours: z.array(fileOpeningHours).max(TRIP_FILE_LIMITS.openingHours).optional(),
   area: optionalNullable(text(LIMITS.area)),
@@ -106,11 +108,19 @@ export const filePlace = z.strictObject({
   checked: optionalNullable(isoDate),
 });
 
-// 已有的地點寫 id；新地點寫與 places 相同的名稱
+const placeRef = z.string().min(1).max(LIMITS.nameZh);
+
+// 決策 0013 A：一次造訪。同一個地點可以排在不同天；同一天排兩次以上時要有 note
+export const fileVisit = z.strictObject({
+  place: placeRef,
+  note: optionalNullable(text(LIMITS.visitNote)),
+});
+
+// 已有的地點寫 id；新地點寫與 places 相同的名稱；有說明的造訪寫 {place, note}
 export const fileDay = z.strictObject({
   date: isoDate,
   start: optionalNullable(hhmm),
-  places: z.array(z.string().min(1).max(LIMITS.nameZh)).max(TRIP_FILE_LIMITS.dayPlaces),
+  places: z.array(z.union([placeRef, fileVisit])).max(TRIP_FILE_LIMITS.dayPlaces),
 });
 
 export const fileChecklistItem = z.strictObject({
@@ -141,6 +151,7 @@ export type TripFile = z.infer<typeof tripFile>;
 export type FilePlace = z.infer<typeof filePlace>;
 export type FileBooking = z.infer<typeof fileBooking>;
 export type FileDay = z.infer<typeof fileDay>;
+export type FileVisit = z.infer<typeof fileVisit>;
 export type FileChecklist = z.infer<typeof fileChecklist>;
 export type FileOpeningHours = z.infer<typeof fileOpeningHours>;
 export type FileLodging = z.infer<typeof fileLodging>;
