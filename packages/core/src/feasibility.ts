@@ -66,6 +66,10 @@ export interface FeasibilityInput {
   dates?: readonly string[];
   // 決策 0010 B：已有關聯預訂的項目，不再提醒確認預約
   bookedItemIds?: ReadonlySet<string>;
+  // 固定活動（航班報到、抵達）關聯的地點：同一地點的造訪前後不需要交通與緩衝，其他地點以到該地點的交通計算
+  fixedPlace?: (date: string, name: string) => string | null;
+  // 項目所屬的地點（再訪指向地點）；沒有時為項目本身
+  placeOf?: (itemId: string) => string;
 }
 
 export interface FeasibilityIssue {
@@ -134,10 +138,15 @@ export function checkDay(day: DayDraft, input: FeasibilityInput): FeasibilityIss
     if (!next) return;
     const prevId = entry.kind === "item" ? entry.item_id : null;
     const nextId = next.kind === "item" ? next.item_id : null;
-    const seg = prevId && nextId ? input.segment(prevId, nextId) : null;
-    const travel = seg?.minutes ?? DEFAULT_TRAVEL_MINUTES;
     const touchesFixed = prevId === null || nextId === null;
-    const needed = travel + (touchesFixed ? FIXED_ACTIVITY_BUFFER_MINUTES : 0);
+    const fixedEntry = entry.kind === "fixed" ? entry : next.kind === "fixed" ? next : null;
+    const itemId = prevId ?? nextId;
+    const linked = fixedEntry && itemId ? (input.fixedPlace?.(date, fixedEntry.name) ?? null) : null;
+    const placeOf = input.placeOf ?? ((id: string) => id);
+    const samePlace = linked !== null && itemId !== null && placeOf(itemId) === linked;
+    const seg = prevId && nextId ? input.segment(prevId, nextId) : linked && itemId && !samePlace ? (prevId ? input.segment(itemId, linked) : input.segment(linked, itemId)) : null;
+    const travel = seg?.minutes ?? DEFAULT_TRAVEL_MINUTES;
+    const needed = samePlace ? 0 : travel + (touchesFixed ? FIXED_ACTIVITY_BUFFER_MINUTES : 0);
     if (toMin(next.start) - toMin(entry.end) < needed) add(touchesFixed ? "fixed_buffer" : "travel_time", nextId ?? prevId);
     walk += seg?.walk_minutes ?? 0;
     if (seg?.luggage === "low" && luggageDay(input.baseline, date)) add("luggage", nextId);

@@ -40,6 +40,9 @@ export function planArrange(ctx: ArrangeContext, input: ArrangeInput): { ok: tru
   const stayOf = (id: string) => durations.get(id) ?? 60;
   const start = input.start ?? current[0]?.start ?? "09:00";
   const pinned = pinnedByBookings(ctx.state.bookings, input.date, ctx.state.trip.timezone, order, stayOf);
+  // 再訪屬於同一個地點：同一地點且沒有交通資料時不加交通；航班關聯的機場接報到時不加緩衝
+  const visitPlace = new Map((ctx.state.visits ?? []).map((v) => [v.id, v.place]));
+  const placeOf = (row: string) => visitPlace.get(row) ?? row;
   const result = dayPlacements({
     date: input.date,
     order,
@@ -47,9 +50,11 @@ export function planArrange(ctx: ArrangeContext, input: ArrangeInput): { ok: tru
     current,
     stayOf,
     stayChanged: () => false,
-    fixed: fixedOn(ctx.state.baseline, ctx.state.bookings, input.date, new Set(pinned.keys())),
+    fixed: fixedOn(ctx.state.baseline, ctx.state.bookings, input.date, new Set(pinned.keys()), placeOf),
     pinned,
     gap: ctx.state.gap,
+    placeOf,
+    ...(ctx.state.legSource ? { legSource: ctx.state.legSource } : {}),
   });
   if (result.overflow.length > 0) {
     const names = result.overflow.map((id) => ctx.edit.items.find((i) => i.id === id)?.name_zh ?? "").join("、");

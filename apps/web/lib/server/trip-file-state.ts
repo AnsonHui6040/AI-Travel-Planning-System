@@ -1,5 +1,5 @@
 import "server-only";
-import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type StatePlace, type StateVisit } from "@atps/core";
+import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type LegSource, type StatePlace, type StateVisit } from "@atps/core";
 import { SupabaseSensitiveFields } from "@atps/db";
 import { availabilitySlot, storedMobilityEstimate, tripBaselineData, uuid, type TripBaselineData } from "@atps/schemas";
 import { buildImportPayload } from "@atps/security";
@@ -97,8 +97,11 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
 
   const legs = new Map<string, number>();
   const modes = new Map<string, string>();
+  // 交通的來源：成員輸入（travel_legs）或 AI 估算（mobility_segments）；都沒有時為預設
+  const sources = new Map<string, LegSource>();
   for (const l of legRows ?? []) {
     legs.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, legGapMinutes({ source: "user", minutes: Number(l.minutes) }));
+    sources.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, "user");
     if (typeof l.mode === "string") modes.set(`${String(l.from_item_id)}>${String(l.to_item_id)}`, l.mode);
   }
   for (const s of segmentRows ?? []) {
@@ -108,6 +111,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     if (best && !legs.has(key)) {
       legs.set(key, best.total_minutes);
       modes.set(key, best.mode);
+      sources.set(key, "estimate");
     }
   }
 
@@ -147,6 +151,7 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     })),
     gap: (from, to) => legs.get(`${from}>${to}`) ?? legs.get(`${to}>${from}`) ?? DEFAULT_TRAVEL_MINUTES,
     legMode: (from, to) => modes.get(`${from}>${to}`) ?? modes.get(`${to}>${from}`) ?? null,
+    legSource: (from, to) => sources.get(`${from}>${to}`) ?? sources.get(`${to}>${from}`) ?? null,
   };
   const role = member.role === "owner" ? "owner" : member.role === "companion" ? "companion" : "viewer";
   return { state, edit, shortTripId: String(trip.id).replace(/-/g, "").slice(0, 8), role };

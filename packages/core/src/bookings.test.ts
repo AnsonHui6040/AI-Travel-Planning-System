@@ -1,6 +1,6 @@
 import type { TripBaselineData } from "@atps/schemas";
 import { describe, expect, it } from "vitest";
-import { bookedItemIds, bookingFixedActivities, bookingLocal, bookingsOn, withBookings, type BookingConstraint } from "./bookings";
+import { bookedItemIds, bookingFixedActivities, bookingLocal, bookingsOn, flightPlaces, withBookings, type BookingConstraint } from "./bookings";
 import { checkDay, planFeasibleDays, type FeasibilityItem } from "./feasibility";
 
 // 決策 0010 B：當天的預訂視為固定活動（Hard Constraint）。純函式：時間換算為行程時區；住宿不佔用時段，只標示入住與退房日。
@@ -91,6 +91,14 @@ describe("bookingFixedActivities", () => {
 describe("航班緩衝（決策 0013 B）", () => {
   const flight = (over: Partial<BookingConstraint> = {}) =>
     booking({ id: "f1", kind: "flight", title: "BR197", location: null, starts_at: "2027-01-11T15:00:00+09:00", ends_at: "2027-01-11T16:30:00+09:00", ...over });
+
+  it("航班關聯的地點（機場）是另一次造訪：機場排在同一天時報到仍列出，並可查到關聯的機場", () => {
+    const linked = flight({ item_id: "airport" });
+    expect(bookingFixedActivities([linked], "Asia/Tokyo", () => "2027-01-11", { endDate: "2027-01-12" })).toHaveLength(1);
+    const placeOf = flightPlaces({ ...baseline, flights: [] }, [linked]);
+    expect(placeOf("2027-01-11", "BR197 報到（15:00 起飛）")).toBe("airport");
+    expect(placeOf("2027-01-11", "晚餐（已付款）")).toBeNull();
+  });
 
   it("行程中的航班：起飛前 120 分鐘開始報到，到降落為止；降落後可以繼續排", () => {
     expect(bookingFixedActivities([flight()], "Asia/Tokyo", undefined, { endDate: "2027-01-12" })).toEqual([

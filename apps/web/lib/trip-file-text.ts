@@ -7,10 +7,10 @@ import type { z } from "zod";
 // 大小上限、只接受單一文件、不接受自訂標籤，以版本 1 的 schema 驗證（未知欄位拒絕）。
 // 對話 AI 或序列化工具產生的合法 YAML 先整理再驗證（2026-12-01 使用者回報匯入失敗）：
 // 去掉程式碼圍欄與前後說明；錨點、別名與合併鍵展開（別名展開次數有上限）；沒有引號的數字照原文當文字（id 開頭的 0 不會消失），
-// 只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes 是數字（schedule 是唯讀的，匯入時忽略）。錯誤指出第幾行與欄位，不包含檔案的其他內容。
+// 只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes、travel_minutes 是數字（schedule 是唯讀的，匯入時忽略）。錯誤指出第幾行與欄位，不包含檔案的其他內容。
 
 // 檔案中可以是數字的欄位；其他沒有引號的數字照原文當文字
-const NUMERIC_KEYS = new Set(["version", "revision", "stay_minutes", "min_stay_minutes", "buffer_minutes"]);
+const NUMERIC_KEYS = new Set(["version", "revision", "stay_minutes", "min_stay_minutes", "buffer_minutes", "travel_minutes"]);
 // 錨點與別名展開次數上限（防止展開爆量）；一般行程即使每個地點都引用同一份營業日也遠低於此數
 const MAX_ALIAS_COUNT = 200;
 
@@ -35,8 +35,8 @@ export const TRIP_FILE_HEADER = `# 行程設定檔（版本 1）
 # YAML 格式：
 # 8. 只用基本 YAML：物件、清單、文字、數字、true／false、null。不要用錨點與別名（& 與 *）、合併鍵（<<）、標籤（!!）或多份文件（---）；
 #    內容相同也要每一筆完整寫出。用程式產生 YAML 時關閉自動產生錨點。
-# 9. 文字一律加雙引號，包括 id、日期、時間、網址與列舉值；只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes 是數字，
-#    true／false 與 null 不加引號。
+# 9. 文字一律加雙引號，包括 id、日期、時間、網址與列舉值；只有 version、revision、stay_minutes、min_stay_minutes、buffer_minutes、
+#    travel_minutes 是數字，true／false 與 null 不加引號。
 # 10. 兩個空格縮排，不用 Tab；不要用多行文字（| 或 >）。
 # 11. 不要新增沒有的欄位、重複的鍵或重複的 id；days 裡的地點必須是 places 中的 id 或新地點的 name。
 # 12. 只改使用者要求的部分，其餘照原樣保留；不要改既有清單項目的 checked，新增的清單項目 checked 為 false。
@@ -47,8 +47,10 @@ export const TRIP_FILE_HEADER = `# 行程設定檔（版本 1）
 # 規劃：
 # 16. 先讀完整份檔案：已有的地點、預訂、清單與項目不要再新增一次，沿用原本的 id。
 # 17. 同一個地點再去一次：在 days 寫 {place: "id", note: "這次做什麼"}，不要新增同名地點。
-# 18. 先排固定活動、預訂與航班報到（起飛前 buffer_minutes 分鐘，預設 120），再排其他地點。
-# 19. 不要只把停留時間加總：以 schedule（App 計算的到達、離開與交通）判斷一天排不排得下。
+# 18. 先排固定活動、預訂與航班報到（起飛前 buffer_minutes 分鐘，預設 120），再排其他地點。航班預訂的 place 填機場的地點 id：
+#     機場造訪接報到時不另加交通與緩衝，沒有機場造訪時以到機場的交通計算。
+# 19. 不要只把停留時間加總：以 schedule（App 計算的到達、離開、交通與交通來源）判斷一天排不排得下；schedule 的 revision 是計算時的版本，
+#     修改地點後 schedule 不再準確，以匯入時的驗證報告為準。
 # 20. 排不下時依序：刪除重複的造訪 → 刪除 optional 地點 → 把可移動的地點移到其他天 → 把停留縮短到 min_stay_minutes。
 # 21. 不可刪除 priority 為 required 的地點、已付款的固定活動與預訂。
 # 22. 收到 App 的驗證報告（validation）時，修正每一項錯誤，並重新檢查受影響的日期。

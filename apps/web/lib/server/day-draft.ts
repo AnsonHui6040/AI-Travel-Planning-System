@@ -7,11 +7,13 @@ import {
   categorizeForSchedule,
   checkDay,
   dayApprovalEntries,
+  flightPlaces,
   isDayBlocked,
   manualDayDraft,
   planFeasibleDays,
   type DayDraft,
   type DraftEntry,
+  type FeasibilityInput,
   type FeasibilityIssue,
   type FeasibilityItem,
   type ReturnedItem,
@@ -139,6 +141,7 @@ function manualPlan(
   rows: ReadonlyArray<Record<string, unknown>>,
   segment: (from: string, to: string) => SegmentInfo | null,
   booked: ReadonlySet<string>,
+  places: Pick<FeasibilityInput, "fixedPlace" | "placeOf"> = {},
 ): { days: DayDraft[]; issues: FeasibilityIssue[]; returned: ReturnedItem[] } {
   const days = dates.map((date) =>
     manualDayDraft(
@@ -149,7 +152,7 @@ function manualPlan(
         .map((r) => ({ itemId: String(r.id), start: hhmm(r.scheduled_start), end: hhmm(r.scheduled_end) })),
     ),
   );
-  return { days, issues: days.flatMap((d) => checkDay(d, { baseline, items, segment, bookedItemIds: booked })), returned: [] };
+  return { days, issues: days.flatMap((d) => checkDay(d, { baseline, items, segment, bookedItemIds: booked, ...places })), returned: [] };
 }
 
 export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
@@ -171,7 +174,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
   const { data: rows, error } = await session
     .from("itinerary_items")
     .select(
-      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id, area, filled_by, source_url, checked_at, maps_url, visit_note",
+      "id, name_zh, name_local, address, type, suggested_stay_minutes, priority, candidate_role, verification_status, zone_id, score_time_slot_dependency, at_risk, availability, reservation_requirement, weather_dependency, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, movable_from, movable_to, origin, note, place_id, area, filled_by, source_url, checked_at, maps_url, visit_note, visit_of",
     )
     .eq("trip_id", tripId)
     .in("lifecycle_status", [...OPEN_STATES, ...SCHEDULED_STATES])
@@ -214,6 +217,9 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
   const booked = bookedItemIds(bookings);
   const scheduledDate = new Map(rowList.map((r) => [String(r.id), (r.scheduled_date as string | null) ?? null]));
   const baseline = { data: withBookings(parsedBaseline.data, bookings, (itemId) => scheduledDate.get(itemId) ?? null) };
+  // 五日 YAML 報告修正：航班報到關聯的機場，同一地點的造訪接報到不需要交通與緩衝
+  const visitOf = new Map(rowList.flatMap((r) => (r.visit_of ? [[String(r.id), String(r.visit_of)] as const] : [])));
+  const places = { fixedPlace: flightPlaces(parsedBaseline.data, bookings), placeOf: (id: string) => visitOf.get(id) ?? id };
   const items: FeasibilityItem[] = rowList.map((r) => {
     const availability = availabilitySlot.array().safeParse(r.availability);
     return {
@@ -251,8 +257,8 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
     draftDates.length === 0
       ? { days: [], issues: [], returned: [] }
       : manualSchedule
-        ? manualPlan(draftDates, baseline.data, openItems, openRows, segmentOf, booked)
-        : planFeasibleDays({ baseline: baseline.data, items: draftItems, segment: segmentOf, dates: draftDates, bookedItemIds: booked });
+        ? manualPlan(draftDates, baseline.data, openItems, openRows, segmentOf, booked, places)
+        : planFeasibleDays({ baseline: baseline.data, items: draftItems, segment: segmentOf, dates: draftDates, bookedItemIds: booked, ...places });
 
   const days: DayView[] = allDates.map((date) => {
     const status = statusOf.get(date) ?? "draft";

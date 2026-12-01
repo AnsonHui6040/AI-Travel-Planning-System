@@ -50,9 +50,19 @@ export interface TripFileDeps {
   logError: (message: string) => void;
 }
 
-// 決策 0013 C：report 是交給對話 AI 的驗證報告（YAML）；差異可以套用但需要注意時（較舊的修訂、可能重複）也有報告
+// 決策 0013 C：report 是交給對話 AI 的驗證報告（YAML）；差異可以套用但需要注意時（較舊的修訂、可能重複）也有報告。
+// 五日 YAML 報告修正：selected 是這次計算用的勾選（畫面以它為準，確認時送回）；blocking 是以這份勾選計算時不能套用的問題
 export type PreviewResult =
-  | { state: "ok"; entries: DiffEntry[]; baseVersion: number; mode: "none" | "direct" | "applied" | "proposal"; warnings: string[]; report: string | null }
+  | {
+      state: "ok";
+      entries: DiffEntry[];
+      baseVersion: number;
+      mode: "none" | "direct" | "applied" | "proposal";
+      warnings: string[];
+      report: string | null;
+      blocking: string[];
+      selected: string[];
+    }
   | { state: "invalid"; issues: string[]; report: string }
   | { state: "error"; message: string };
 
@@ -83,7 +93,13 @@ async function guard(deps: TripFileDeps, input: unknown) {
   if (loaded.role === "viewer") return { error: "只有 Owner 與 Companion 可以匯入" };
   const parsed = parseTripFileText(raw.text);
   if (!parsed.ok) return { issues: parsed.issues.map(describeIssue), parseIssues: parsed.issues };
-  return { tripId: tripId.data, loaded, parsed, raw, choices: choicesOf(raw.choices) };
+  return { tripId: tripId.data, loaded, parsed, raw, choices: choicesOf(raw.choices), selected: keysOf(raw.selected), known: keysOf(raw.known) };
+}
+
+// 畫面送回的勾選與已列出的 key（只接受字串，數量有上限）；沒有送時為 null
+function keysOf(value: unknown): string[] | null {
+  if (!Array.isArray(value)) return null;
+  return value.filter((k): k is string => typeof k === "string" && k.length <= 80).slice(0, 2000);
 }
 
 // 決策 0013 A：可能重複的選擇（place:new:<index> 或 booking:new:<index> → 已有紀錄的 id 或 add）
@@ -134,10 +150,11 @@ export async function previewTripFile(deps: TripFileDeps, input: unknown): Promi
     const report = validationReport({ issues: [], warnings: [], revision: { file: null, current: null }, parseIssues: (g.parseIssues ?? []).map(parseIssue) });
     return { state: "invalid", issues: g.issues ?? [], report: stringifyReport(report) };
   }
-  const { loaded, parsed, choices } = g;
+  const { loaded, parsed, choices, selected, known } = g;
   const { data, codes } = split(parsed.file);
   const role = loaded.role === "owner" ? "owner" : "companion";
-  const result = diffTripFile(loaded.state, data, { today: deps.today(), role, choices });
+  const selection = selected ? { selected: new Set(selected), known: new Set(known ?? []) } : {};
+  const result = diffTripFile(loaded.state, data, { today: deps.today(), role, choices, ...selection });
   const revision = { file: data.revision ?? null, current: loaded.state.trip.revision ?? null };
   if (!result.ok) {
     const report = validationReport({ issues: result.issues, warnings: [], revision, lineOf: parsed.lineOf });
@@ -148,11 +165,27 @@ export async function previewTripFile(deps: TripFileDeps, input: unknown): Promi
     };
   }
   const entries = codeEntries(result.entries, loaded, data, codes);
-  const plan = planTripFileApply(loaded.state, data, { selected: "all", today: deps.today(), newId: deps.newId, choices });
+  // 預約碼的項目（只在伺服器加入）：畫面已列出時沿用勾選，新的預設勾選
+  const chosen = new Set(result.selected);
+  for (const e of entries) {
+    if (e.disabled !== null || result.entries.includes(e)) continue;
+    if (!selected || !known?.includes(e.key) || selected.includes(e.key)) chosen.add(e.key);
+  }
+  const plan = planTripFileApply(loaded.state, data, { selected: chosen, today: deps.today(), newId: deps.newId, choices });
   const mode = plan.ok ? modeOf(loaded, plan.plan) : "none";
   if (mode === "closed") return { state: "error", message: "行程已結束，不能再匯入" };
-  const report = result.warnings.length > 0 ? stringifyReport(validationReport({ issues: [], warnings: result.warnings, revision: result.revision, lineOf: parsed.lineOf })) : null;
-  return { state: "ok", entries, baseVersion: loaded.edit.baseVersion, mode, warnings: result.warnings.map((w) => w.message), report };
+  const needsReport = result.blocking.length > 0 || result.warnings.length > 0;
+  const report = needsReport ? stringifyReport(validationReport({ issues: result.blocking, warnings: result.warnings, revision: result.revision, lineOf: parsed.lineOf })) : null;
+  return {
+    state: "ok",
+    entries,
+    baseVersion: loaded.edit.baseVersion,
+    mode,
+    warnings: result.warnings.map((w) => w.message),
+    report,
+    blocking: result.blocking.map((i) => i.message),
+    selected: entries.filter((e) => chosen.has(e.key)).map((e) => e.key),
+  };
 }
 
 export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promise<ConfirmResult> {
@@ -161,14 +194,15 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
   if ("issues" in g) return { ok: false, message: g.issues?.[0] ?? "檔案格式不正確" };
   const { tripId, loaded, parsed, raw, choices } = g;
   const baseVersion = Number(raw.baseVersion);
-  const selectedRaw = Array.isArray(raw.selected) ? raw.selected.filter((k): k is string => typeof k === "string").slice(0, 2000) : [];
+  const selectedRaw = g.selected ?? [];
   if (!Number.isInteger(baseVersion)) return { ok: false, message: "內容不正確" };
   if (baseVersion !== loaded.edit.baseVersion) return { ok: false, message: "行程剛被修改，請重新匯入檔案" };
 
   const { data, codes } = split(parsed.file);
   const role = loaded.role === "owner" ? "owner" : "companion";
-  const diff = diffTripFile(loaded.state, data, { today: deps.today(), role, choices });
-  if (!diff.ok) return { ok: false, message: "檔案與目前的行程不符，請重新匯入" };
+  // 與預覽同一份計算：送回的勾選就是完整的勾選（每日的時間與排不下的檢查都以它計算）
+  const diff = diffTripFile(loaded.state, data, { today: deps.today(), role, choices, selected: new Set(selectedRaw) });
+  if (!diff.ok) return { ok: false, message: diff.issues[0]?.code === "OTHER_TRIP" ? (diff.issues[0]?.message ?? "") : "檔案與目前的行程不符，請重新匯入" };
   // 可能重複：勾選的項目必須已選擇更新或新增；沒有勾選的視為新增（不會建立）
   for (const e of diff.entries) {
     if (!e.match || e.match.choice !== null) continue;
@@ -179,6 +213,8 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
   const allowed = new Set(entries.filter((e) => e.disabled === null).map((e) => e.key));
   const selected = new Set(selectedRaw.filter((k) => allowed.has(k)));
   if (selected.size === 0) return { ok: false, message: "沒有勾選要套用的項目" };
+  const blocking = diff.blocking[0];
+  if (blocking) return { ok: false, message: blocking.message };
   // 決策 0013 E：較舊的檔案勾選了刪除時，需要另外確認
   const stale = diff.warnings.find((w) => w.code === "STALE_REVISION");
   if (stale && raw.staleConfirmed !== true && entries.some((e) => e.action === "remove" && selected.has(e.key))) {

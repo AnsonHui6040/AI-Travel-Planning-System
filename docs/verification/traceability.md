@@ -208,3 +208,14 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 修訂號（trigger 加一、較舊的檔案警告、刪除再確認） | 0013-C | pgTAP `supabase/tests/34_revision_priority.test.sql`；`trip-file-core.test.ts`；E2E | 已驗收 |
 | 優先順序與最短停留、排不下時的刪減順序 | 0013-C | `trip-file-report.test.ts`；pgTAP | 已驗收 |
 | 檔案開頭第 16–23 條、格式說明與複製指令同步 | 0013-C | `trip-file-text.test.ts`；E2E | 已驗收 |
+
+## 決策 0013 補記：五日行程 YAML 匯入測試報告的 P0 修正
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| 差異預覽與確認用同一份勾選計算（每日時間、排不下的問題）；改變勾選時重算（T16、T20） | 0013-P0 | `packages/core/src/trip-file-p0.test.ts`；`apps/web/lib/server/trip-file-core.test.ts`；E2E `apps/web/e2e/import-p0.spec.ts` | 已驗收 |
+| 資料庫中已有的重複地點與清單：標為重複、預設勾選刪除、參照改指向保留的那一筆；未修改的匯出沒有差異（T05、T07） | 0013-P0 | `trip-file-p0.test.ts`；`trip-file-core.test.ts`；E2E | 已驗收 |
+| 檔案屬於另一個行程時只報 OTHER_TRIP，列出兩個行程的名稱、id、日期與修訂號（T02、T03） | 0013-P0 | `trip-file-p0.test.ts`；`trip-file-core.test.ts`；E2E | 已驗收 |
+| 航班預訂關聯機場：機場造訪接報到不加交通與緩衝；沒有機場造訪時以到機場的交通計算；沒有關聯時預設 45 分鐘（T09–T12）；checkDay 同一規則 | 0013-P0 | `trip-file-p0.test.ts`；`packages/core/src/bookings.test.ts`；E2E | 已驗收 |
+| 同一地點的兩次造訪之間沒有交通資料時不加預設交通（T18） | 0013-P0 | `trip-file-p0.test.ts` | 已驗收 |
+| schedule 的計算修訂號與交通來源；第 9 條數字欄位含 travel_minutes | 0013-P0 | `trip-file-p0.test.ts`；`trip-file-report.test.ts`；`apps/web/lib/trip-file-text.ts` | 已驗收 |

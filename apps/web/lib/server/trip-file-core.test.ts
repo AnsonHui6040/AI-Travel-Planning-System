@@ -87,7 +87,16 @@ const fileText = (l: TripFileLoaded, edit: (text: string) => string = (t) => t) 
 describe("預覽", () => {
   it("未修改的檔案：沒有差異", async () => {
     const l = loaded("planning");
-    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({ state: "ok", entries: [], baseVersion: 7, mode: "none", warnings: [], report: null });
+    expect(await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) })).toEqual({
+      state: "ok",
+      entries: [],
+      baseVersion: 7,
+      mode: "none",
+      warnings: [],
+      report: null,
+      blocking: [],
+      selected: [],
+    });
   });
 
   it("格式錯誤：只回傳行號與欄位的說明，不寫入", async () => {
@@ -271,5 +280,79 @@ describe("驗證報告（決策 0013 C）", () => {
     l.state.trip.revision = 5;
     const r = await previewTripFile(deps(l), { tripId: TRIP, text: fileText(l) });
     expect(r).toMatchObject({ state: "ok", entries: [], report: null, warnings: [] });
+  });
+});
+
+// 五日 YAML 匯入測試報告的 P0 修正：預覽與確認用同一份勾選；資料庫中的重複地點；行程不符只報一項
+describe("預覽與確認用同一份勾選（T16、T20）", () => {
+  const A2 = "a2000000-0000-4000-8000-000000000009";
+  const FLIGHT = "f7000000-0000-4000-8000-000000000007";
+  // 0013 之前留下的重複淺草寺排在報到前；12/10 15:00 起飛（報到 13:00）
+  function withDuplicate(): TripFileLoaded {
+    const l = loaded("planning");
+    const first = l.state.places[0];
+    if (!first) throw new Error("沒有地點");
+    l.state.places.push({ ...first, id: A2, stayMinutes: 150 });
+    l.state.bookings.push({ id: FLIGHT, kind: "flight", title: "BR197", starts_at: "2026-12-10T06:00:00.000Z", ends_at: "2026-12-10T10:00:00.000Z", timezone: "Asia/Tokyo", location: null, note: null, item_id: null, buffer_minutes: null });
+    const day = l.state.days[0];
+    if (day) day.placements = [{ itemId: A, start: "09:00", end: "10:00" }, { itemId: A2, start: "10:30", end: "13:00" }];
+    l.edit.days = l.state.days.map((d) => ({ ...d }));
+    l.edit.items.push({ id: A2, name_zh: "淺草寺", scheduled_date: null, suggested_stay_minutes: 150 });
+    return l;
+  }
+  // 修改後的檔案：刪除重複的淺草寺，12/10 只去淺草寺與晴空塔
+  const fixed = (l: TripFileLoaded) =>
+    fileText(l, (t) =>
+      t
+        .replace(/\n\s+- id: "a2000000"[\s\S]*?min_stay_minutes: null(?=\n)/, "")
+        .replace(/places:\n\s+- "a1000000"\n\s+- "a2000000"/, 'places:\n      - "a1000000"\n      - "b2000000"'),
+    );
+
+  it("預設勾選刪除重複的地點：預覽沒有問題，確認寫入同一份結果", async () => {
+    const l = withDuplicate();
+    const d = deps(l);
+    const text = fixed(l);
+    const preview = await previewTripFile(d, { tripId: TRIP, text });
+    expect(preview.state).toBe("ok");
+    if (preview.state !== "ok") return;
+    expect(preview.blocking).toEqual([]);
+    expect(preview.entries.find((e) => e.key === "place:a2000000")).toMatchObject({ action: "remove", duplicateOf: { id: "a1000000" } });
+    expect(preview.selected).toContain("place:a2000000");
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: preview.selected });
+    expect(r).toMatchObject({ ok: true });
+    const ops = (d.apply.mock.calls[0]?.[1].change as { operations: Array<{ op: string; itemId: string }> }).operations;
+    expect(ops).toEqual(expect.arrayContaining([{ op: "remove_item", itemId: A2 }]));
+  });
+
+  it("取消勾選刪除：預覽以這份勾選重算並回報 FLIGHT_BUFFER；確認同一份勾選時不寫入", async () => {
+    const l = withDuplicate();
+    const d = deps(l);
+    const text = fixed(l);
+    const first = await previewTripFile(d, { tripId: TRIP, text });
+    if (first.state !== "ok") throw new Error("預覽失敗");
+    const selected = first.selected.filter((k) => k !== "place:a2000000");
+    const again = await previewTripFile(d, { tripId: TRIP, text, selected, known: first.entries.map((e) => e.key) });
+    expect(again.state).toBe("ok");
+    if (again.state !== "ok") return;
+    expect(again.blocking).toEqual([expect.stringContaining("BR197 報到")]);
+    expect(again.report).toContain('status: "failed"');
+    expect(again.report).toContain('code: "FLIGHT_BUFFER"');
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: again.selected });
+    expect(r).toEqual({ ok: false, message: again.blocking[0] });
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+});
+
+describe("檔案屬於另一個行程（T02、T03）", () => {
+  it("只回傳 OTHER_TRIP（兩個行程的名稱、id、日期），報告附 file_trip 與 current_trip", async () => {
+    const l = loaded("planning");
+    const text = fileText(l, (t) => t.replace('id: "aaaaaaaa"', 'id: "36d20f41"').replace('name: "東京"', 'name: "0013 report"').replace('id: "b2000000"', 'id: "99999999"'));
+    const r = await previewTripFile(deps(l), { tripId: TRIP, text });
+    expect(r.state).toBe("invalid");
+    if (r.state !== "invalid") return;
+    expect(r.issues).toEqual([expect.stringMatching(/另一個行程「0013 report」.*目前的行程是「東京」/)]);
+    expect(r.report).toContain("file_trip:");
+    expect(r.report).toContain('current_trip:');
+    expect(r.report).not.toContain("UNKNOWN_ID");
   });
 });

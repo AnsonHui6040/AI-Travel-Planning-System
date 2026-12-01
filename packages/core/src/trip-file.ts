@@ -19,7 +19,7 @@ import { bookingLocal, tripFlightSegments, withBookings, type BookingConstraint,
 import { FIXED_ACTIVITY_BUFFER_MINUTES } from "./feasibility";
 import type { Placement } from "./item-edit";
 import { DEFAULT_TRAVEL_MINUTES } from "./schedule";
-import { matchPlace, normalizeName, normalizeText, splitVisitNote, type Coords, type MatchCandidate } from "./place-match";
+import { duplicateGroups, matchPlace, normalizeName, normalizeText, splitVisitNote, type Coords, type MatchCandidate } from "./place-match";
 import { zonedTime, type DayStatus, type TripStatus } from "./states";
 
 // 決策 0012：行程設定檔往返（純函式）。
@@ -98,7 +98,13 @@ export interface FileState {
   gap: (from: string, to: string) => number;
   // 兩個項目之間的交通方式（成員輸入或 AI 估算）；沒有資料時為 null
   legMode?: (from: string, to: string) => string | null;
+  // 兩個項目之間交通的來源：user（成員輸入）、estimate（AI 估算）；沒有資料（預設）時為 null
+  legSource?: (from: string, to: string) => LegSource | null;
 }
+
+export type LegSource = "user" | "estimate";
+// schedule 與驗證報告的交通來源：same_place 為同一地點（沒有交通資料時不加交通）
+export type TravelSource = LegSource | "default" | "same_place";
 
 // 決策 0013 C：錯誤代碼（驗證報告交給對話 AI 修改）
 export type FileIssueCode =
@@ -111,6 +117,7 @@ export type FileIssueCode =
   | "REPEAT_VISIT_NOTE"
   | "DUPLICATE_PLACE"
   | "DUPLICATE_BOOKING"
+  | "DUPLICATE_LIST"
   | "MISSING_DAY"
   | "DAY_OVERFLOW"
   | "FLIGHT_BUFFER"
@@ -138,6 +145,18 @@ export interface FileIssue {
   // 可能重複：已有紀錄的短 id
   ids?: string[];
   name?: string;
+  // 資料庫中已有的重複地點或清單：建議保留的短 id
+  keep?: string;
+  // 檔案屬於另一個行程：檔案與目前行程的名稱、id、日期與修訂號
+  trips?: { file: TripRef; current: TripRef };
+}
+
+export interface TripRef {
+  id: string;
+  name: string;
+  start_date: string;
+  end_date: string;
+  revision: number | null;
 }
 
 // ---------- id ----------
@@ -272,10 +291,20 @@ export function exportTripFile(state: FileState): TripFileData {
 }
 
 // 決策 0013 D：App 計算的每日時間（唯讀）。對話 AI 以同一份數字規劃：開始、最晚結束（離開的航班為報到開始）、
-// 每個地點的到達與離開、到下一站的交通分鐘（含緩衝）與方式、固定活動與預訂的緩衝
+// 每個地點的到達與離開、到下一站的交通分鐘（含緩衝）、方式與來源、固定活動與預訂的緩衝。
+// revision 為計算時行程的修訂號：對話 AI 修改地點後 schedule 不再準確，以匯入的驗證報告為準
 export type ScheduleEntry =
-  | { place: string; name: string; note?: string; arrive: string; leave: string; travel_minutes: number | null; travel_mode: string | null }
-  | { fixed: string; start: string; end: string; buffer_minutes: number };
+  | {
+      place: string;
+      name: string;
+      note?: string;
+      arrive: string;
+      leave: string;
+      travel_minutes: number | null;
+      travel_mode: string | null;
+      travel_source: TravelSource | null;
+    }
+  | { fixed: string; start: string; end: string; buffer_minutes: number; place?: string };
 
 export interface ScheduleDay {
   date: string;
@@ -284,12 +313,36 @@ export interface ScheduleDay {
   entries: ScheduleEntry[];
 }
 
-function exportSchedule(state: FileState, placeIds: Map<string, string>, placeOfRow: Map<string, string>, noteOfRow: Map<string, string | null>): ScheduleDay[] {
+export interface TripSchedule {
+  revision: number | null;
+  days: ScheduleDay[];
+}
+
+// 兩列之間的交通：同一地點且沒有交通資料時為 0（不加預設交通）；與固定活動之間另加 15 分鐘緩衝，
+// 固定活動關聯的地點（機場）與這一列是同一地點時為 0
+export function legBetween(placeOf: (row: string) => string, gap: FileState["gap"], legSource: FileState["legSource"]) {
+  const travel = (from: string, to: string): { minutes: number; source: TravelSource } => {
+    const source = legSource?.(from, to) ?? null;
+    if (source === null && placeOf(from) === placeOf(to)) return { minutes: 0, source: "same_place" };
+    return { minutes: gap(from, to), source: source ?? "default" };
+  };
+  const fixed = (row: string, f: Pick<FixedSlot, "place">, direction: "before" | "after"): { minutes: number; source: TravelSource } => {
+    if (!f.place) return { minutes: FIXED_GAP_MINUTES, source: "default" };
+    if (placeOf(row) === f.place) return { minutes: 0, source: "same_place" };
+    const t = direction === "before" ? travel(row, f.place) : travel(f.place, row);
+    return { minutes: t.minutes + FIXED_ACTIVITY_BUFFER_MINUTES, source: t.source };
+  };
+  return { travel, fixed };
+}
+
+function exportSchedule(state: FileState, placeIds: Map<string, string>, placeOfRow: Map<string, string>, noteOfRow: Map<string, string | null>): TripSchedule {
   const flights = tripFlightSegments(state.baseline, state.bookings);
   const nameOf = new Map(state.places.map((p) => [p.id, p.name]));
-  return state.days.map((d) => {
-    const pinned = new Set(state.bookings.flatMap((b) => (b.item_id && d.placements.some((p) => p.itemId === b.item_id) ? [b.item_id] : [])));
-    const fixed = fixedOn(state.baseline, state.bookings, d.date, pinned);
+  const placeOf = (row: string) => placeOfRow.get(row) ?? row;
+  const leg = legBetween(placeOf, state.gap, state.legSource);
+  const days = state.days.map((d): ScheduleDay => {
+    const pinned = new Set(state.bookings.flatMap((b) => (b.kind !== "flight" && b.item_id && d.placements.some((p) => p.itemId === b.item_id) ? [b.item_id] : [])));
+    const fixed = fixedOn(state.baseline, state.bookings, d.date, pinned, placeOf);
     type Slot = { kind: "place"; row: string; start: string; end: string } | { kind: "fixed"; slot: FixedSlot };
     const slots: Slot[] = [
       ...d.placements.map((p): Slot => ({ kind: "place", row: p.itemId, start: p.start, end: p.end })),
@@ -299,23 +352,33 @@ function exportSchedule(state: FileState, placeIds: Map<string, string>, placeOf
     const entries = slots.map((slot, k): ScheduleEntry => {
       if (slot.kind === "fixed") {
         const flight = flights.find((f) => f.date === d.date && f.name === slot.slot.name && f.start === slot.slot.start);
-        return { fixed: slot.slot.name, start: slot.slot.start, end: slot.slot.end, buffer_minutes: flight && slot.slot.name.includes("報到") ? flight.buffer : FIXED_ACTIVITY_BUFFER_MINUTES };
+        const place = slot.slot.place ? placeIds.get(slot.slot.place) : undefined;
+        return {
+          fixed: slot.slot.name,
+          start: slot.slot.start,
+          end: slot.slot.end,
+          buffer_minutes: flight && slot.slot.name.includes("報到") ? flight.buffer : FIXED_ACTIVITY_BUFFER_MINUTES,
+          ...(place ? { place } : {}),
+        };
       }
       const next = slots[k + 1];
-      const place = placeOfRow.get(slot.row) ?? slot.row;
+      const place = placeOf(slot.row);
       const note = noteOfRow.get(slot.row) ?? null;
+      const t = !next ? null : next.kind === "fixed" ? leg.fixed(slot.row, next.slot, "before") : leg.travel(slot.row, next.row);
       return {
         place: placeIds.get(place) ?? "",
         name: nameOf.get(place) ?? "",
         ...(note ? { note } : {}),
         arrive: slot.start,
         leave: slot.end,
-        travel_minutes: !next ? null : next.kind === "fixed" ? FIXED_GAP_MINUTES : state.gap(slot.row, next.row),
+        travel_minutes: t?.minutes ?? null,
         travel_mode: next?.kind === "place" ? (state.legMode?.(slot.row, next.row) ?? null) : null,
+        travel_source: t?.source ?? null,
       };
     });
     return { date: d.date, start: d.placements[0]?.start ?? null, latest_end: leaving?.start ?? "23:59", entries };
   });
+  return { revision: state.trip.revision ?? null, days };
 }
 
 function exportPlace(p: StatePlace, id: string): FilePlace {
@@ -364,11 +427,21 @@ export interface DiffEntry {
   path: Array<string | number>;
   // 決策 0013 A：可能重複（只有名稱相同）。candidates 為已有紀錄的 id 與名稱；choice 為使用者的選擇（已有紀錄的 id 或 add），沒有選擇時不能套用
   match: { candidates: Array<{ id: string; name: string }>; choice: string | null } | null;
+  // 刪除資料庫中已有的重複地點或清單（預設勾選）：保留的那一筆
+  duplicateOf?: { id: string; name: string } | null;
 }
 
-// warnings：可以套用但需要使用者或對話 AI 注意（較舊的修訂、可能重複）；revision：檔案與目前的修訂號
+// warnings：可以套用但需要使用者或對話 AI 注意（較舊的修訂、可能重複）；revision：檔案與目前的修訂號。
+// selected：這次計算用的勾選（確認時送回同一份）；blocking：以這份勾選計算時不能套用的問題（排不下、航班報到前放不下）
 export type DiffResult =
-  | { ok: true; entries: DiffEntry[]; warnings: FileIssue[]; revision: { file: number | null; current: number | null } }
+  | {
+      ok: true;
+      entries: DiffEntry[];
+      warnings: FileIssue[];
+      revision: { file: number | null; current: number | null };
+      selected: string[];
+      blocking: FileIssue[];
+    }
   | { ok: false; issues: FileIssue[] };
 
 export const FIELD_LABELS: Record<string, string> = {
@@ -399,6 +472,7 @@ export const FIELD_LABELS: Record<string, string> = {
   min_stay_minutes: "最短停留（分鐘）",
   places: "地點順序",
   items: "項目",
+  duplicate_of: "重複，保留",
 };
 
 const PRIORITY_LABELS: Record<string, string> = { required: "必去", preferred: "想去", optional: "可刪" };
@@ -491,6 +565,10 @@ interface Resolved {
   dayRefs: Map<string, DayRef[]>;
   dayStart: Map<string, string | null | undefined>;
   range: { start: string; end: string };
+  // 資料庫中已有的重複地點與清單（五日 YAML 報告修正）：檔案中沒有的那一筆 → 保留的那一筆；兩筆都在檔案中時為警告
+  dupOf: Map<string, string>;
+  dupListOf: Map<string, string>;
+  dupWarnings: FileIssue[];
 }
 
 export interface MatchOptions {
@@ -530,7 +608,25 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
   };
   const choices = ctx.choices ?? new Map<string, string>();
 
-  if (file.trip.id !== exported.trip.id) issue(["trip", "id"], "這個檔案屬於另一個行程，請從這個行程重新匯出", "OTHER_TRIP");
+  // 五日 YAML 報告修正：檔案屬於另一個行程時只報這一項（其他錯誤都是連帶的），附上兩個行程的名稱、id、日期與修訂號
+  if (file.trip.id !== exported.trip.id) {
+    const trips = {
+      file: { id: file.trip.id, name: file.trip.name, start_date: file.trip.start_date, end_date: file.trip.end_date, revision: file.revision ?? null },
+      current: { id: exported.trip.id, name: state.trip.name, start_date: state.baseline.start_date, end_date: state.baseline.end_date, revision: state.trip.revision ?? null },
+    };
+    const describe = (t: TripRef) => `「${t.name}」（${t.id}，${t.start_date} 至 ${t.end_date}${t.revision !== null ? `，第 ${t.revision} 版` : ""}）`;
+    return {
+      ok: false,
+      issues: [
+        {
+          path: ["trip", "id"],
+          code: "OTHER_TRIP",
+          message: `這個檔案屬於另一個行程${describe(trips.file)}，目前的行程是${describe(trips.current)}：請到檔案所屬的行程匯入，或從這個行程重新匯出`,
+          trips,
+        },
+      ],
+    };
+  }
   if (file.trip.timezone !== state.trip.timezone) issue(["trip", "timezone"], "時區不可修改", "READONLY_CHANGED");
   if (file.trip.end_date < file.trip.start_date) issue(["trip", "end_date"], "結束日期不可早於開始日期");
   else if (datesBetween(file.trip.start_date, file.trip.end_date).length > 60) issue(["trip", "end_date"], "行程最多 60 天");
@@ -600,6 +696,23 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
       claimed.add(target);
     }
   });
+
+  // 資料庫中已有的重複地點：檔案只保留其中一筆時，其他筆標為重複（刪除預設勾選，參照改指向保留的那一筆）；
+  // 兩筆以上都在檔案中時以警告列出（未修改的匯出沒有差異）
+  const dupOf = new Map<string, string>();
+  const dupWarnings: FileIssue[] = [];
+  const placeInFile = new Set([...placeOf, ...copyOf].filter((id): id is string => id !== null));
+  for (const group of duplicateGroups(candidates)) {
+    const kept = group.filter((id) => placeInFile.has(id));
+    const keeper = kept[0];
+    if (keeper === undefined) continue;
+    for (const id of group) if (!placeInFile.has(id)) dupOf.set(id, keeper);
+    if (kept.length > 1) {
+      const name = state.places.find((p) => p.id === keeper)?.name ?? "";
+      const shorts = kept.map((id) => short.place.get(id) ?? "");
+      dupWarnings.push({ path: ["places"], code: "DUPLICATE_PLACE", message: `已有 ${kept.length} 筆相同的地點「${name}」（${shorts.join("、")}）`, ids: shorts, name, keep: shorts[0] ?? "" });
+    }
+  }
 
   // 新地點：名稱與類型必填；查詢日期不可晚於今天
   file.places.forEach((p, i) => {
@@ -685,6 +798,26 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
     const earlier = file.checklists.findIndex((o, k) => k < i && o.id === undefined && o.kind === c.kind && o.title !== undefined && normalizeText(o.title) === title);
     listTarget[i] = { kind: "new", primary: earlier >= 0 ? earlier : i };
   });
+  // 資料庫中已有的重複清單（類型與標題相同）：同地點的處理
+  const dupListOf = new Map<string, string>();
+  const listInFile = new Set(listTarget.flatMap((t) => (t?.kind === "existing" ? [t.id] : [])));
+  const listGroups = new Map<string, string[]>();
+  for (const c of state.checklists) {
+    const key = `${c.kind}:${normalizeText(c.title)}`;
+    listGroups.set(key, [...(listGroups.get(key) ?? []), c.id]);
+  }
+  for (const group of listGroups.values()) {
+    if (group.length < 2) continue;
+    const kept = group.filter((id) => listInFile.has(id));
+    const keeper = kept[0];
+    if (keeper === undefined) continue;
+    for (const id of group) if (!listInFile.has(id)) dupListOf.set(id, keeper);
+    if (kept.length > 1) {
+      const name = state.checklists.find((c) => c.id === keeper)?.title ?? "";
+      const shorts = kept.map((id) => short.list.get(id) ?? "");
+      dupWarnings.push({ path: ["checklists"], code: "DUPLICATE_LIST", message: `已有 ${kept.length} 個相同的清單「${name}」（${shorts.join("、")}）`, ids: shorts, name, keep: shorts[0] ?? "" });
+    }
+  }
   file.checklists.forEach((c, i) => {
     if (c.id === undefined) return;
     const current = state.checklists.find((s) => s.id === listIds[i]);
@@ -736,7 +869,8 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
     if (p.id === undefined && p.name !== undefined) byName.set(p.name, [...(byName.get(p.name) ?? []), i]);
   });
   const lookup = (ref: string, path: Array<string | number>): { key: string; note: string | null } | null => {
-    const existing = ids.place(ref);
+    const found = ids.place(ref);
+    const existing = found && !inFile.has(found) ? (dupOf.get(found) ?? found) : found;
     if (existing) {
       if (!inFile.has(existing)) {
         issue(path, "這個地點已從 places 刪除", "UNKNOWN_PLACE_REF");
@@ -794,7 +928,7 @@ function resolve(state: FileState, file: TripFileData, ctx: { today: string } & 
   if (issues.length > 0) return { ok: false, issues };
   return {
     ok: true,
-    r: { exported, ids, short, placeOf, copyOf, defaultNote, placeMatch, bookingOf, bookingCopy, bookingMatch, listTarget, itemOf, itemDrop, dayRefs, dayStart, range },
+    r: { exported, ids, short, placeOf, copyOf, defaultNote, placeMatch, bookingOf, bookingCopy, bookingMatch, listTarget, itemOf, itemDrop, dayRefs, dayStart, range, dupOf, dupListOf, dupWarnings },
   };
 }
 
@@ -806,6 +940,8 @@ export interface FixedSlot {
   start: string;
   end: string;
   leaving?: boolean;
+  // 航班關聯的地點（機場）：同一地點的造訪前後不加交通與緩衝，其他地點以到這個地點的交通計算
+  place?: string;
 }
 
 interface DayInput {
@@ -820,6 +956,9 @@ interface DayInput {
   // 有關聯預訂的項目：時間由預訂決定，不移動
   pinned: Map<string, { start: string; end: string }>;
   gap: (from: string, to: string) => number;
+  // 每一列所屬的地點（再訪指向地點）與交通的來源：同一地點且沒有交通資料時不加交通
+  placeOf?: (row: string) => string;
+  legSource?: FileState["legSource"];
 }
 
 // 排不下的地點：App 計算的到達、離開、與前一站的交通、超出的分鐘數與擋住它的固定活動（決策 0013 C 的驗證報告）
@@ -831,6 +970,10 @@ export interface OverflowDetail {
   travel: number;
   over: number;
   next: { name: string; start: string } | null;
+  // 最晚離開時間（固定活動開始減交通與緩衝；當天結束為 23:59）、到固定活動的交通加緩衝與交通的來源
+  latestLeave: string;
+  fixedGap: number | null;
+  fixedSource: TravelSource | null;
 }
 
 // 固定活動前後留下的交通與緩衝（與 checkDay 的 fixed_buffer 相同）
@@ -846,6 +989,7 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
   if (first < 0) first = input.order.length;
   if (input.order.length > 0 && input.current[0]?.start !== input.start) first = 0;
   const pinnedSlots = [...input.pinned.entries()].filter(([id]) => input.order.includes(id)).map(([id, p]) => ({ id, start: p.start, end: p.end }));
+  const leg = legBetween(input.placeOf ?? ((row) => row), input.gap, input.legSource);
   const placements: Placement[] = [];
   const overflow: string[] = [];
   const details: OverflowDetail[] = [];
@@ -857,19 +1001,21 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
     if (pin) placement = { itemId, ...pin };
     else if (kept) placement = { itemId, start: kept.start, end: kept.end };
     else {
-      const travel = previous ? input.gap(previous.itemId, itemId) : 0;
+      const travel = previous ? leg.travel(previous.itemId, itemId).minutes : 0;
       let start = previous ? toMin(previous.end) + travel : toMin(input.start);
       const stay = input.stayOf(itemId);
       let blocked: FixedSlot | null = null;
       for (let changed = true; changed && !blocked; ) {
         changed = false;
         for (const f of input.fixed) {
-          if (start < toMin(f.end) + FIXED_GAP_MINUTES && start + stay + FIXED_GAP_MINUTES > toMin(f.start)) {
+          const before = leg.fixed(itemId, f, "before").minutes;
+          const after = leg.fixed(itemId, f, "after").minutes;
+          if (start < toMin(f.end) + after && start + stay + before > toMin(f.start)) {
             if (f.leaving || toMin(f.end) >= LAST_MINUTE) {
               blocked = f;
               break;
             }
-            start = toMin(f.end) + FIXED_GAP_MINUTES;
+            start = toMin(f.end) + after;
             changed = true;
           }
         }
@@ -883,6 +1029,7 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
       }
       if (blocked || start + stay > LAST_MINUTE) {
         const next = blocked ?? [...input.fixed].filter((f) => toMin(f.start) >= start).sort((a, b) => a.start.localeCompare(b.start))[0] ?? null;
+        const gap = blocked ? leg.fixed(itemId, blocked, "before") : null;
         overflow.push(itemId);
         details.push({
           itemId,
@@ -890,8 +1037,11 @@ export function dayPlacements(input: DayInput): { placements: Placement[]; overf
           arrive: clockOf(start),
           leave: clockOf(start + stay),
           travel,
-          over: blocked ? start + stay + FIXED_GAP_MINUTES - toMin(blocked.start) : start + stay - LAST_MINUTE,
+          over: blocked && gap ? start + stay + gap.minutes - toMin(blocked.start) : start + stay - LAST_MINUTE,
           next: next ? { name: next.name, start: next.start } : null,
+          latestLeave: blocked && gap ? toHhmm(Math.max(toMin(blocked.start) - gap.minutes, 0)) : toHhmm(LAST_MINUTE),
+          fixedGap: gap?.minutes ?? null,
+          fixedSource: gap?.source ?? null,
         });
         return;
       }
@@ -913,7 +1063,8 @@ export function pinnedByBookings(
 ): Map<string, { start: string; end: string }> {
   const pinned = new Map<string, { start: string; end: string }>();
   for (const b of bookings) {
-    if (!b.item_id || !order.includes(b.item_id) || b.kind === "lodging") continue;
+    // 航班關聯的地點（機場）是另一次造訪，不固定在起飛時間
+    if (!b.item_id || !order.includes(b.item_id) || b.kind === "lodging" || b.kind === "flight") continue;
     const s = bookingLocal(b.starts_at, tripTimezone);
     if (s.date !== date) continue;
     const e = b.ends_at ? bookingLocal(b.ends_at, tripTimezone) : null;
@@ -924,12 +1075,28 @@ export function pinnedByBookings(
   return pinned;
 }
 
-// 一天的固定活動（基線的固定活動、預訂與航班報到）。pinned：已由關聯地點代表的預訂（地點排在這一天）不重複列出
-export function fixedOn(baseline: TripBaselineData, bookings: readonly BookingConstraint[], date: string, pinned: ReadonlySet<string> = new Set()): FixedSlot[] {
-  const leaving = tripFlightSegments(baseline, bookings).filter((f) => f.date === date && f.leaving);
+// 一天的固定活動（基線的固定活動、預訂與航班報到）。pinned：已由關聯地點代表的預訂（地點排在這一天）不重複列出；
+// 航班報到與抵達附上關聯的地點（placeOf 把再訪換成地點）
+export function fixedOn(
+  baseline: TripBaselineData,
+  bookings: readonly BookingConstraint[],
+  date: string,
+  pinned: ReadonlySet<string> = new Set(),
+  placeOf: (row: string) => string = (row) => row,
+): FixedSlot[] {
+  const flights = tripFlightSegments(baseline, bookings).filter((f) => f.date === date);
   return withBookings(baseline, bookings, (itemId) => (pinned.has(itemId) ? date : null))
     .fixed_activities.filter((a) => a.date === date)
-    .map((a) => ({ name: a.name, start: a.start, end: a.end ?? a.start, ...(leaving.some((f) => f.name === a.name && f.start === a.start) ? { leaving: true } : {}) }));
+    .map((a) => {
+      const flight = flights.find((f) => f.name === a.name && f.start === a.start);
+      return {
+        name: a.name,
+        start: a.start,
+        end: a.end ?? a.start,
+        ...(flight?.leaving ? { leaving: true } : {}),
+        ...(flight?.itemId ? { place: placeOf(flight.itemId) } : {}),
+      };
+    });
 }
 
 // ---------- 套用計畫（也用於差異畫面的每日時間） ----------
@@ -952,8 +1119,8 @@ export interface ApplyPlan {
     updateItems: Array<{ id: string; text?: string; checked?: boolean }>;
     removeItems: string[];
   };
-  // 每天重算後的時間（差異畫面顯示）
-  days: Array<{ date: string; placements: Array<Placement & { name: string }> }>;
+  // 每天重算後的時間（差異畫面顯示）；skipped：使用者取消勾選的日期（只顯示，不套用）
+  days: Array<{ date: string; placements: Array<Placement & { name: string }>; skipped?: boolean }>;
 }
 
 export interface BookingWrite {
@@ -1032,14 +1199,17 @@ const withoutName = (p: FilePlace): FilePlace => {
   return copy;
 };
 
-export function planTripFileApply(
-  state: FileState,
-  file: TripFileData,
-  options: { selected: ReadonlySet<string> | "all"; today: string; newId: () => string } & MatchOptions,
-): PlanResult {
+type PlanOptions = { selected: ReadonlySet<string> | "all"; today: string; newId: () => string } & MatchOptions;
+
+export function planTripFileApply(state: FileState, file: TripFileData, options: PlanOptions): PlanResult {
   const resolved = resolve(state, file, options);
   if (!resolved.ok) return resolved;
-  const r = resolved.r;
+  const built = buildPlan(state, file, resolved.r, options);
+  return built.issues.length > 0 ? { ok: false, issues: built.issues } : { ok: true, plan: built.plan };
+}
+
+// 套用計畫與以這份勾選計算時不能套用的問題（差異畫面與確認用同一份計算）
+function buildPlan(state: FileState, file: TripFileData, r: Resolved, options: PlanOptions): { plan: ApplyPlan; issues: FileIssue[] } {
   const on = (key: string) => options.selected === "all" || options.selected.has(key);
   const issues: FileIssue[] = [];
   const placeShort = (id: string) => r.short.place.get(id) ?? "";
@@ -1203,6 +1373,26 @@ export function planTripFileApply(
     effectiveBookings.push({ ...current, ...data });
   });
 
+  // 刪除的重複地點（或它的再訪）被預訂關聯時，改指向保留的那一筆
+  const keeperOf = (row: string | null): string | null => {
+    if (!row) return null;
+    const place = placeOfRow.get(row) ?? row;
+    const keeper = removed.has(place) ? (r.dupOf.get(place) ?? null) : null;
+    return keeper && !removed.has(keeper) ? keeper : null;
+  };
+  for (const ins of bookingPlan.insert) {
+    const keeper = keeperOf(ins.data.item_id);
+    if (keeper) ins.data.item_id = keeper;
+  }
+  effectiveBookings.forEach((b, k) => {
+    const keeper = keeperOf(b.item_id);
+    if (!keeper || b.id.startsWith("new-")) return;
+    effectiveBookings[k] = { ...b, item_id: keeper };
+    const update = bookingPlan.update.find((u) => u.id === b.id);
+    if (update) update.data.item_id = keeper;
+    else bookingPlan.update.push({ ref: r.bookingOf.indexOf(b.id), id: b.id, data: { item_id: keeper } });
+  });
+
   // 造訪：每個地點在檔案中的出現依序對應已有的造訪（同一天、說明相同、地點那一列優先，同分取較早的時段），
   // 其餘建立新的再訪；沒有對應的再訪在重算該天時刪除，地點那一列移回候選清單（決策 0013 A）
   const currentSlot = new Map<string, { date: string; start: string; end: string }>();
@@ -1323,9 +1513,13 @@ export function planTripFileApply(
     const pinned = pinnedByBookings(effectiveBookings, date, state.trip.timezone, order, stayOf);
     const unchanged = order.length === current.length && order.every((id, k) => current[k]?.itemId === id) && !order.some(stayChanged) && (order.length === 0 || current[0]?.start === start);
     if (unchanged) continue;
-    if (!on(`day:${date}`)) continue;
-    const fixed = fixedOn(state.baseline, effectiveBookings, date, new Set(pinned.keys()));
-    const computed = dayPlacements({ date, order, start, current, stayOf, stayChanged, fixed, pinned, gap: state.gap });
+    const fixed = fixedOn(state.baseline, effectiveBookings, date, new Set(pinned.keys()), placeOf);
+    const computed = dayPlacements({ date, order, start, current, stayOf, stayChanged, fixed, pinned, gap: state.gap, placeOf, legSource: state.legSource });
+    // 取消勾選的日期：差異畫面仍列出（不勾選），不套用、不檢查
+    if (!on(`day:${date}`)) {
+      dayPlans.push({ date, placements: computed.placements.map((p) => ({ ...p, name: nameOf(p.itemId) })), skipped: true });
+      continue;
+    }
     const di = file.days.findIndex((d) => d.date === date);
     // 決策 0013 B：排不下的地點列出（不往後推）：離開的航班報到前放不下為 FLIGHT_BUFFER，其他為 DAY_OVERFLOW
     for (const reason of ["flight", "day_end"] as const) {
@@ -1335,7 +1529,7 @@ export function planTripFileApply(
       const names = over.map((d) => nameOf(d.itemId)).join("、");
       const message =
         reason === "flight"
-          ? `${date} 的 ${names} 無法在「${firstOver.next?.name ?? "航班"}」${firstOver.next?.start ?? ""} 之前結束（還要留 ${FIXED_GAP_MINUTES} 分鐘交通與緩衝），請刪減地點、縮短停留或移到其他天`
+          ? `${date} 的 ${names} 無法在「${firstOver.next?.name ?? "航班"}」${firstOver.next?.start ?? ""} 之前結束（還要留 ${firstOver.fixedGap ?? FIXED_GAP_MINUTES} 分鐘交通與緩衝，最晚 ${firstOver.latestLeave} 離開），請刪減地點、縮短停留或移到其他天`
           : `${date} 排不下：${names}（超過 23:59），請減少地點或提早出發`;
       issues.push({
         path: ["days", di, "places"],
@@ -1453,32 +1647,33 @@ export function planTripFileApply(
     lists.insertLists.push({ ref: i, kind: c.kind ?? "todo", title: c.title ?? "", items });
   });
 
-  if (issues.length > 0) return { ok: false, issues };
-  return { ok: true, plan: { settings, operations, dates, bookings: bookingPlan, checklists: lists, days: dayPlans } };
+  return { plan: { settings, operations, dates, bookings: bookingPlan, checklists: lists, days: dayPlans }, issues };
 }
 
-// 差異：與套用計畫同一份計算（全部勾選）
-export function diffTripFile(state: FileState, file: TripFileData, ctx: { today: string; role: "owner" | "companion" } & MatchOptions): DiffResult {
+// 差異：與套用計畫同一份計算。selected 為使用者的勾選（沒有時為預設：刪除不勾選、重複的刪除勾選）；
+// known 為畫面上已列出的 key（新出現的項目用預設），沒有 known 時 selected 就是完整的勾選（確認時）。
+// 每日的時間與 blocking 以這份勾選計算，確認時送回 selected 會得到同一份結果
+export function diffTripFile(
+  state: FileState,
+  file: TripFileData,
+  ctx: { today: string; role: "owner" | "companion"; selected?: ReadonlySet<string>; known?: ReadonlySet<string> } & MatchOptions,
+): DiffResult {
   const resolved = resolve(state, file, ctx);
   if (!resolved.ok) return resolved;
-  const planned = planTripFileApply(state, file, {
-    selected: "all",
-    today: ctx.today,
-    ...(ctx.choices ? { choices: ctx.choices } : {}),
-    newId: (() => {
-      let count = 0;
-      return () => `00000000-0000-4000-8000-${String((count += 1)).padStart(12, "0")}`;
-    })(),
-  });
-  if (!planned.ok) return planned;
   const r = resolved.r;
+  const newIdFor = () => {
+    let count = 0;
+    return () => `00000000-0000-4000-8000-${String((count += 1)).padStart(12, "0")}`;
+  };
+  const matchOptions = ctx.choices ? { choices: ctx.choices } : {};
+  // 全部勾選的計畫：決定要列出哪些項目
+  const planned = { ok: true as const, plan: buildPlan(state, file, r, { selected: "all", today: ctx.today, newId: newIdFor(), ...matchOptions }).plan };
   const entries: DiffEntry[] = [];
   const entry = (e: Omit<DiffEntry, "aiFilled" | "disabled" | "defaultSelected" | "match"> & Partial<Pick<DiffEntry, "aiFilled" | "disabled" | "defaultSelected" | "match">>) =>
     entries.push({ aiFilled: null, disabled: null, defaultSelected: e.action !== "remove", match: null, ...e });
   const placeShort = (id: string) => r.short.place.get(id) ?? "";
   const matchOf = (m: { candidates: string[]; choice: string | null } | undefined, nameOf: (id: string) => string, shortOf: (id: string) => string) =>
     m ? { candidates: m.candidates.map((id) => ({ id: shortOf(id), name: nameOf(id) })), choice: m.choice } : null;
-
   const tripFields = fieldDiffs(
     { name: state.trip.name, destination: state.trip.destination, start_date: state.baseline.start_date, end_date: state.baseline.end_date },
     { name: file.trip.name, ...(file.trip.destination !== undefined ? { destination: file.trip.destination } : {}), start_date: file.trip.start_date, end_date: file.trip.end_date },
@@ -1512,7 +1707,17 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
   });
   state.places.forEach((p) => {
     if (r.placeOf.includes(p.id) || r.copyOf.includes(p.id)) return;
-    entry({ key: `place:${placeShort(p.id)}`, section: "places", action: "remove", title: p.name, fields: [], path: ["places"] });
+    const keeper = r.dupOf.get(p.id);
+    const duplicateOf = keeper ? { id: placeShort(keeper), name: placeName(keeper) } : null;
+    entry({
+      key: `place:${placeShort(p.id)}`,
+      section: "places",
+      action: "remove",
+      title: p.name,
+      fields: duplicateOf ? [{ field: "duplicate_of", before: "", after: `${duplicateOf.name}（${duplicateOf.id}）` }] : [],
+      path: ["places"],
+      ...(duplicateOf ? { duplicateOf, defaultSelected: true } : {}),
+    });
   });
 
   const placeOfRow = rowPlaces(state);
@@ -1522,24 +1727,6 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
     const base = placeName(placeOfRow.get(id) ?? id);
     return note ? `${base}（${note}）` : base;
   };
-  for (const d of planned.plan.days) {
-    const before = state.days.find((x) => x.date === d.date)?.placements ?? [];
-    entry({
-      key: `day:${d.date}`,
-      section: "days",
-      action: "change",
-      title: d.date,
-      fields: [
-        {
-          field: "places",
-          before: before.length > 0 ? before.map((p) => `${p.start} ${rowName(p.itemId)}`).join("、") : "（空）",
-          after: d.placements.length > 0 ? d.placements.map((p) => `${p.start} ${p.name}`).join("、") : "（空）",
-        },
-      ],
-      path: ["days", file.days.findIndex((x) => x.date === d.date)],
-    });
-  }
-
   const bookingName = (id: string) => state.bookings.find((b) => b.id === id)?.title ?? "";
   const bookingShort = (id: string) => r.short.booking.get(id) ?? "";
   file.bookings.forEach((bk, i) => {
@@ -1568,7 +1755,18 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
       return t?.kind === "existing" && t.id === current.id;
     });
     if (index < 0) {
-      entry({ key, section: "checklists", action: "remove", title: current.title, fields: [], path: ["checklists"] });
+      const keeper = r.dupListOf.get(current.id);
+      const keeperTitle = state.checklists.find((c) => c.id === keeper)?.title ?? "";
+      const duplicateOf = keeper ? { id: r.short.list.get(keeper) ?? "", name: keeperTitle } : null;
+      entry({
+        key,
+        section: "checklists",
+        action: "remove",
+        title: current.title,
+        fields: duplicateOf ? [{ field: "duplicate_of", before: "", after: `${duplicateOf.name}（${duplicateOf.id}）` }] : [],
+        path: ["checklists"],
+        ...(duplicateOf ? { duplicateOf, defaultSelected: true } : {}),
+      });
       continue;
     }
     const itemIds = new Set(current.items.map((it) => it.id));
@@ -1595,6 +1793,37 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
     entry({ key: `list:new:${l.ref}`, section: "checklists", action: "add", title: l.title, fields: [{ field: "items", before: "", after: l.items.map((it) => it.text).join("、") || "（空）" }], path: ["checklists", l.ref] });
   }
 
+  // 這次計算用的勾選：使用者的勾選（畫面上已列出的 key），其他用預設；每日預設勾選
+  const exact = ctx.selected !== undefined && ctx.known === undefined;
+  const chosen = (key: string, fallback: boolean) => (ctx.selected === undefined ? fallback : exact || ctx.known?.has(key) ? ctx.selected.has(key) : fallback);
+  const selected = new Set(entries.filter((e) => e.disabled === null && chosen(e.key, e.defaultSelected)).map((e) => e.key));
+  for (const date of r.dayRefs.keys()) if (chosen(`day:${date}`, true)) selected.add(`day:${date}`);
+  const effective = buildPlan(state, file, r, { selected, today: ctx.today, newId: newIdFor(), ...matchOptions });
+  const dayEntries: DiffEntry[] = effective.plan.days.map((d) => {
+    const before = state.days.find((x) => x.date === d.date)?.placements ?? [];
+    return {
+      key: `day:${d.date}`,
+      section: "days",
+      action: "change",
+      title: d.date,
+      fields: [
+        {
+          field: "places",
+          before: before.length > 0 ? before.map((p) => `${p.start} ${rowName(p.itemId)}`).join("、") : "（空）",
+          after: d.placements.length > 0 ? d.placements.map((p) => `${p.start} ${p.name}`).join("、") : "（空）",
+        },
+      ],
+      path: ["days", file.days.findIndex((x) => x.date === d.date)],
+      aiFilled: null,
+      disabled: null,
+      defaultSelected: true,
+      match: null,
+    };
+  });
+  const firstNonPlace = entries.findIndex((e) => e.section !== "trip" && e.section !== "places");
+  entries.splice(firstNonPlace < 0 ? entries.length : firstNonPlace, 0, ...dayEntries);
+  const shown = new Set(entries.map((e) => e.key));
+
   // 決策 0013 E：較舊的修訂（或沒有修訂號的舊檔案）；決策 0013 A：尚未選擇的可能重複
   const warnings: FileIssue[] = [];
   const revision = { file: file.revision ?? null, current: state.trip.revision ?? null };
@@ -1616,7 +1845,8 @@ export function diffTripFile(state: FileState, file: TripFileData, ctx: { today:
     if (m.choice !== null) continue;
     warnings.push({ path: ["bookings", i], code: "DUPLICATE_BOOKING", message: `「${file.bookings[i]?.title ?? ""}」可能與已有預訂重複`, ids: m.candidates.map(bookingShort), name: file.bookings[i]?.title ?? "" });
   }
-  return { ok: true, entries, warnings, revision };
+  warnings.push(...r.dupWarnings);
+  return { ok: true, entries, warnings, revision, selected: [...selected].filter((k) => shown.has(k)), blocking: effective.issues };
 }
 
 // ---------- 驗證報告（決策 0013 C） ----------
@@ -1648,6 +1878,12 @@ export interface ReportEntry {
   over_minutes?: number;
   next_fixed?: string | null;
   adjustable_place_ids?: string[];
+  // 五日 YAML 報告修正：最晚離開時間、到固定活動的交通加緩衝與交通的來源；行程不符時的兩個行程
+  latest_leave?: string;
+  fixed_gap_minutes?: number;
+  travel_source?: TravelSource;
+  file_trip?: TripRef;
+  current_trip?: TripRef;
   suggested_action: string;
 }
 
@@ -1662,7 +1898,7 @@ export interface ValidationReport {
 const ACTIONS: Record<ReportCode, string> = {
   INVALID_YAML: "依 message 修正 YAML 語法（縮排、冒號、引號），只輸出 YAML 本身",
   INVALID_FIELD: "依 message 修正這個欄位的值或格式",
-  OTHER_TRIP: "改用這個行程匯出的檔案，不要合併其他行程的檔案",
+  OTHER_TRIP: "這份檔案屬於另一個行程（見 file_trip 與 current_trip）：請使用者到檔案所屬的行程匯入，或從目前的行程重新匯出再修改；不要修改 trip.id，也不要合併兩個行程的檔案",
   READONLY_CHANGED: "lodgings、fixed_activities 與時區是唯讀的：改回匯出時的內容",
   UNKNOWN_ID: "保留 App 匯出的 id，不要自己產生 id；新的紀錄不要寫 id",
   DUPLICATE_ID: "每個 id 只能出現一次：刪除重複的那一筆",
@@ -1670,6 +1906,7 @@ const ACTIONS: Record<ReportCode, string> = {
   REPEAT_VISIT_NOTE: "同一天再去同一個地點時寫成 {place: \"id\", note: \"說明\"}",
   DUPLICATE_PLACE: "若是同一個地點：刪除這筆，days 改用已有地點的 id；若是不同分店：名稱加上分店名並填 maps_url",
   DUPLICATE_BOOKING: "若是同一筆預訂：刪除這筆，保留已有的 id；若是不同預訂：修改標題或時間",
+  DUPLICATE_LIST: "保留第一個清單，刪除其他相同的清單（需要的項目先併入保留的清單）",
   MISSING_DAY: "days 要列出行程期間的每一天（沒有地點時 places 寫 []）",
   DAY_OVERFLOW: "",
   FLIGHT_BUFFER: "",
@@ -1720,18 +1957,32 @@ export function validationReport(input: {
         travel_minutes: d.travel,
         over_minutes: d.over,
         next_fixed: d.next ? `${d.next.name} ${d.next.start}` : null,
+        latest_leave: d.latestLeave,
+        ...(d.fixedGap !== null ? { fixed_gap_minutes: d.fixedGap } : {}),
+        ...(d.fixedSource !== null ? { travel_source: d.fixedSource } : {}),
         adjustable_place_ids: [...new Set(adjust)],
         suggested_action: overflowAction(d.adjust),
         message: issue.message,
       });
       continue;
     }
+    const keep = issue.keep;
+    const others = (issue.ids ?? []).filter((x) => x !== keep);
+    const action =
+      keep && issue.code === "DUPLICATE_PLACE"
+        ? `資料庫中已有重複的地點：保留 ${keep}，從 places 刪除 ${others.join("、")}，days 中的 ${others.join("、")} 改寫成 ${keep}（同一天再去一次寫 {place: "${keep}", note: "說明"}）`
+        : keep && issue.code === "DUPLICATE_LIST"
+          ? `資料庫中已有重複的清單：保留 ${keep}，刪除 ${others.join("、")}（需要的項目先併入 ${keep}）`
+          : issue.code === "DUPLICATE_PLACE" && issue.ids?.[0]
+            ? `${ACTIONS.DUPLICATE_PLACE}（已有地點的 id：${issue.ids.join("、")}）`
+            : ACTIONS[issue.code];
     entries.push({
       ...base,
       ...(issue.name !== undefined ? { name: issue.name } : {}),
       ...(issue.ids ? { ids: issue.ids } : {}),
+      ...(issue.trips ? { file_trip: issue.trips.file, current_trip: issue.trips.current } : {}),
       message: issue.message,
-      suggested_action: issue.code === "DUPLICATE_PLACE" && issue.ids?.[0] ? `${ACTIONS.DUPLICATE_PLACE}（已有地點的 id：${issue.ids.join("、")}）` : ACTIONS[issue.code],
+      suggested_action: action,
     });
   }
   const failed = input.issues.length > 0 || (input.parseIssues ?? []).length > 0;

@@ -50,7 +50,7 @@
 
 .trip-file .file-issues {
   flex: none;
-  max-height: 9rem;
+  max-height: 12rem;
   overflow-y: auto;
   margin: 0;
   padding: 0 0 0 1.1rem;

@@ -89,14 +89,16 @@ describe("匯出：修訂號、優先順序與唯讀的 schedule", () => {
 
   it("schedule：每天的開始、最晚結束（航班日為起飛減緩衝）、到達與離開、到下一站的交通與方式、固定活動與緩衝", () => {
     const f = exportTripFile(state());
-    expect(f.schedule).toEqual([
+    expect(f.schedule).toEqual({
+      revision: 7,
+      days: [
       {
         date: "2026-12-10",
         start: "09:00",
         latest_end: "23:59",
         entries: [
-          { place: "a1000000", name: "淺草寺", arrive: "09:00", leave: "10:00", travel_minutes: 30, travel_mode: "rail" },
-          { place: "b2000000", name: "晴空塔", arrive: "10:30", leave: "12:00", travel_minutes: null, travel_mode: null },
+          { place: "a1000000", name: "淺草寺", arrive: "09:00", leave: "10:00", travel_minutes: 30, travel_mode: "rail", travel_source: "default" },
+          { place: "b2000000", name: "晴空塔", arrive: "10:30", leave: "12:00", travel_minutes: null, travel_mode: null, travel_source: null },
         ],
       },
       {
@@ -104,11 +106,12 @@ describe("匯出：修訂號、優先順序與唯讀的 schedule", () => {
         start: "09:00",
         latest_end: "13:00",
         entries: [
-          { place: "c3000000", name: "上野公園", arrive: "09:00", leave: "10:00", travel_minutes: 45, travel_mode: null },
+          { place: "c3000000", name: "上野公園", arrive: "09:00", leave: "10:00", travel_minutes: 45, travel_mode: null, travel_source: "default" },
           { fixed: "BR197 報到（15:00 起飛）", start: "13:00", end: "23:59", buffer_minutes: 120 },
         ],
       },
-    ]);
+      ],
+    });
   });
 
   it("匯入時忽略 schedule 的修改", () => {
@@ -178,9 +181,9 @@ describe("驗證報告（決策 0013 C）", () => {
       at(x.days, 1).places = ["c3000000", "b2000000", "a1000000"];
     });
     const r = diffTripFile(s, f, { today, role: "owner" });
-    expect(r.ok).toBe(false);
-    if (r.ok) return;
-    const report = validationReport({ issues: r.issues, warnings: [], revision: { file: 7, current: 7 }, state: s, file: f });
+    if (!r.ok) throw new Error("應可列出差異");
+    expect(r.blocking).toHaveLength(1);
+    const report = validationReport({ issues: r.blocking, warnings: [], revision: { file: 7, current: 7 }, state: s, file: f });
     expect(report.validation.status).toBe("failed");
     expect(report.validation.errors).toEqual([
       {
@@ -193,6 +196,9 @@ describe("驗證報告（決策 0013 C）", () => {
         travel_minutes: 30,
         over_minutes: 75,
         next_fixed: "BR197 報到（15:00 起飛） 13:00",
+        latest_leave: "12:15",
+        fixed_gap_minutes: 45,
+        travel_source: "default",
         adjustable_place_ids: ["c3000000", "b2000000"],
         suggested_action: expect.stringContaining("上野公園"),
         message: expect.stringContaining("淺草寺"),

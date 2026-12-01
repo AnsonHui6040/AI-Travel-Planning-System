@@ -93,9 +93,11 @@ test("回程日：航班報到前排不下的地點列出，不推到起飛之�
   await page.goto(`/trips/${tripId}/file/import`);
   await page.getByLabel("或貼上設定檔").fill(edited);
   await page.getByRole("button", { name: "檢查差異" }).click();
-  const issues = page.getByRole("list", { name: "檔案錯誤" });
-  await expect(issues).toContainText("銀座中央通");
+  // 五日 YAML 報告修正：排不下的問題在差異畫面以這份勾選計算（與確認相同），不能套用
+  await expect(page.getByRole("heading", { name: "確認差異" })).toBeVisible();
+  const issues = page.getByRole("status").filter({ hasText: "銀座中央通" });
   await expect(issues).toContainText("BR197 報到（15:00 起飛）」13:00");
+  await expect(page.getByRole("button", { name: /^套用 \d+ 項$/ })).toBeDisabled();
   await expectNoScroll(page, "排不下");
   await capture(page, "flight-overflow");
 

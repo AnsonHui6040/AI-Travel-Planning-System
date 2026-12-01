@@ -134,19 +134,18 @@ export function BookingForm({
                 onChange={(e) => set("bufferMinutes", e.target.value)}
               />
             </label>
-          ) : (
-            <label className="field">
-              關聯項目
-              <select value={v.itemId} onChange={(e) => set("itemId", e.target.value)}>
-                <option value="">不關聯</option>
-                {items.map((i) => (
-                  <option key={i.id} value={i.id}>
-                    {i.name}
-                  </option>
-                ))}
-              </select>
-            </label>
-          )}
+          ) : null}
+          <label className="field">
+            {v.kind === "flight" ? "機場（關聯地點）" : "關聯項目"}
+            <select value={v.itemId} onChange={(e) => set("itemId", e.target.value)}>
+              <option value="">不關聯</option>
+              {items.map((i) => (
+                <option key={i.id} value={i.id}>
+                  {i.name}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="field">
             備註
             <input maxLength={500} autoComplete="off" value={v.note} onChange={(e) => set("note", e.target.value)} />
