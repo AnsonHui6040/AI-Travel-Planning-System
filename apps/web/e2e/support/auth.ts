@@ -454,7 +454,7 @@ export async function listItemsAsAdmin(tripId: string): Promise<Array<Record<str
   const result = await adminClient()
     .from("itinerary_items")
     .select(
-      "id, name_zh, place_id, address, origin, verification_status, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, suggested_stay_minutes, note, area, maps_url, source_url, checked_at, filled_by",
+      "id, name_zh, place_id, address, origin, verification_status, lifecycle_status, scheduled_date, scheduled_start, scheduled_end, suggested_stay_minutes, note, area, maps_url, source_url, checked_at, filled_by, visit_of, visit_note",
     )
     .eq("trip_id", tripId)
     .order("created_at");

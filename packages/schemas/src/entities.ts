@@ -212,6 +212,9 @@ export const itineraryItemRow = z.strictObject({
   filled_by: E.itemFilledBy,
   source_url: nullable(httpsUrl),
   checked_at: nullable(isoDate),
+  // 決策 0013 A：再訪指向地點那一列（地點本身為 null），建立後不可修改；visit_note 為這次造訪的說明
+  visit_of: nullable(uuid),
+  visit_note: nullable(text(LIMITS.visitNote)),
 });
 
 export const dayRow = z.strictObject({

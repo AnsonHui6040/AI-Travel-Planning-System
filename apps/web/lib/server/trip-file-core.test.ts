@@ -188,3 +188,41 @@ describe("確認", () => {
     ]);
   });
 });
+
+describe("可能重複（決策 0013 A）", () => {
+  // AI 把晴空塔的 id 弄丟、又加了內容（只有名稱相同）
+  const dropId = (t: string) => t.replace(/- id: "b2000000"\n(\s+)name: "晴空塔"/, '- name: "晴空塔"').replace(/note: null(\n\s+source: null\n\s+checked: null\n\s+checklists|\n\s+source: null\n\s+checked: null\n\s*days)/, 'note: "傍晚去"$1');
+
+  it("預覽標示可能重複；沒有選擇時不能套用", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, dropId);
+    const preview = await previewTripFile(d, { tripId: TRIP, text });
+    expect(preview.state).toBe("ok");
+    const entry = preview.state === "ok" ? preview.entries.find((e) => e.match) : undefined;
+    expect(entry).toMatchObject({ key: "place:new:1", match: { candidates: [{ id: "b2000000", name: "晴空塔" }], choice: null } });
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:new:1"] });
+    expect(r).toEqual({ ok: false, message: "有可能重複的項目尚未選擇更新或新增" });
+    expect(d.apply).not.toHaveBeenCalled();
+  });
+
+  it("選擇更新：沿用已有地點的 id，不新增、不刪除", async () => {
+    const l = loaded("planning");
+    const d = deps(l);
+    const text = fileText(l, dropId);
+    const choices = { "place:new:1": "b2000000" };
+    const preview = await previewTripFile(d, { tripId: TRIP, text, choices });
+    expect(preview.state === "ok" && preview.entries.find((e) => e.key === "place:new:1")).toMatchObject({ action: "change", match: { choice: "b2000000" } });
+    const r = await confirmTripFile(d, { tripId: TRIP, text, baseVersion: 7, selected: ["place:new:1"], choices });
+    expect(r).toMatchObject({ ok: true });
+    const ops = d.apply.mock.calls[0]?.[1].change;
+    expect(ops).toEqual({ operations: [{ op: "update_item", itemId: B, fields: { note: "傍晚去" } }] });
+  });
+
+  it("不合法的選擇值被忽略", async () => {
+    const l = loaded("planning");
+    const text = fileText(l, dropId);
+    const preview = await previewTripFile(deps(l), { tripId: TRIP, text, choices: { "place:new:1": "'; drop table" } });
+    expect(preview.state === "ok" && preview.entries.find((e) => e.key === "place:new:1")?.match?.choice).toBeNull();
+  });
+});

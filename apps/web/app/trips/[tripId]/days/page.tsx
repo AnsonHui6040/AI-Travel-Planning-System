@@ -8,6 +8,7 @@ import { VERIFICATION_LABELS } from "../../../../lib/item-labels";
 import { DayChips, DAY_STATUS_LABELS, pickDay, weekday } from "./day-list";
 import { DayEditor, type EditorLeg, type EditorRow } from "./day-editor";
 import "./days.css";
+import { visitLabel } from "../../../../lib/visit-label";
 
 // 行程分頁（T29、T30、決策 0011）：日期切換，該日項目每項一行，點進去看項目詳情；「編輯」進入清單內編輯模式。
 // 規劃中的草案在這裡批准（一天一個主要按鈕）；草案在批准前不會改動行程
@@ -65,7 +66,7 @@ export default async function DaysPage({ params, searchParams }: { params: Promi
     return [
       {
         itemId: e.item_id,
-        name: item.nameZh,
+        name: visitLabel(item),
         start: e.start,
         end: e.end,
         meta: item.atRisk ? "At Risk" : item.filledBy === "ai" ? "AI 填寫" : (VERIFICATION_LABELS[item.verificationStatus] ?? ""),

@@ -27,7 +27,8 @@ function cruise(targets: string[]): Violation[] {
     stdout = execFileSync(
       bin,
       [...targets, "--config", ".dependency-cruiser.cjs", "--output-type", "json"],
-      { cwd: root, encoding: "utf8" },
+      // JSON 輸出已超過預設的 1 MB（超過時會被截斷）
+      { cwd: root, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
     );
   } catch (error) {
     // depcruise 有 error 等級違規時以非零代碼結束，JSON 仍在 stdout

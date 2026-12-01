@@ -82,7 +82,17 @@ async function guard(deps: TripFileDeps, input: unknown) {
   if (loaded.role === "viewer") return { error: "只有 Owner 與 Companion 可以匯入" };
   const parsed = parseTripFileText(raw.text);
   if (!parsed.ok) return { issues: parsed.issues.map(describeIssue) };
-  return { tripId: tripId.data, loaded, parsed, raw };
+  return { tripId: tripId.data, loaded, parsed, raw, choices: choicesOf(raw.choices) };
+}
+
+// 決策 0013 A：可能重複的選擇（place:new:<index> 或 booking:new:<index> → 已有紀錄的 id 或 add）
+function choicesOf(value: unknown): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!value || typeof value !== "object" || Array.isArray(value)) return out;
+  for (const [key, choice] of Object.entries(value as Record<string, unknown>).slice(0, 500)) {
+    if (/^(place|booking):new:\d{1,4}$/.test(key) && typeof choice === "string" && /^(add|[0-9a-f]{8,32})$/.test(choice)) out.set(key, choice);
+  }
+  return out;
 }
 
 // 預約碼：只比較是否不同，不顯示值
@@ -104,7 +114,7 @@ function codeEntries(entries: DiffEntry[], loaded: TripFileLoaded, data: TripFil
     const key = `booking:${b.id}`;
     const entry = out.find((e) => e.key === key);
     if (entry) entry.fields = [...entry.fields, field];
-    else out.push({ key, section: "bookings", action: "change", title: b.title ?? "", fields: [field], aiFilled: null, disabled: null, defaultSelected: true, path: ["bookings", i] });
+    else out.push({ key, section: "bookings", action: "change", title: b.title ?? "", fields: [field], aiFilled: null, disabled: null, defaultSelected: true, path: ["bookings", i], match: null });
   });
   return out;
 }
@@ -120,15 +130,15 @@ export async function previewTripFile(deps: TripFileDeps, input: unknown): Promi
   const g = await guard(deps, input);
   if ("error" in g) return { state: "error", message: g.error ?? "" };
   if ("issues" in g) return { state: "invalid", issues: g.issues ?? [] };
-  const { loaded, parsed } = g;
+  const { loaded, parsed, choices } = g;
   const { data, codes } = split(parsed.file);
   const role = loaded.role === "owner" ? "owner" : "companion";
-  const result = diffTripFile(loaded.state, data, { today: deps.today(), role });
+  const result = diffTripFile(loaded.state, data, { today: deps.today(), role, choices });
   if (!result.ok) {
     return { state: "invalid", issues: result.issues.map((i) => describeIssue({ line: parsed.lineOf(i.path), field: fieldLabel(i.path), message: i.message })) };
   }
   const entries = codeEntries(result.entries, loaded, data, codes);
-  const plan = planTripFileApply(loaded.state, data, { selected: "all", today: deps.today(), newId: deps.newId });
+  const plan = planTripFileApply(loaded.state, data, { selected: "all", today: deps.today(), newId: deps.newId, choices });
   const mode = plan.ok ? modeOf(loaded, plan.plan) : "none";
   if (mode === "closed") return { state: "error", message: "行程已結束，不能再匯入" };
   return { state: "ok", entries, baseVersion: loaded.edit.baseVersion, mode };
@@ -138,7 +148,7 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
   const g = await guard(deps, input);
   if ("error" in g) return { ok: false, message: g.error ?? "" };
   if ("issues" in g) return { ok: false, message: g.issues?.[0] ?? "檔案格式不正確" };
-  const { tripId, loaded, parsed, raw } = g;
+  const { tripId, loaded, parsed, raw, choices } = g;
   const baseVersion = Number(raw.baseVersion);
   const selectedRaw = Array.isArray(raw.selected) ? raw.selected.filter((k): k is string => typeof k === "string").slice(0, 2000) : [];
   if (!Number.isInteger(baseVersion)) return { ok: false, message: "內容不正確" };
@@ -146,14 +156,20 @@ export async function confirmTripFile(deps: TripFileDeps, input: unknown): Promi
 
   const { data, codes } = split(parsed.file);
   const role = loaded.role === "owner" ? "owner" : "companion";
-  const diff = diffTripFile(loaded.state, data, { today: deps.today(), role });
+  const diff = diffTripFile(loaded.state, data, { today: deps.today(), role, choices });
   if (!diff.ok) return { ok: false, message: "檔案與目前的行程不符，請重新匯入" };
+  // 可能重複：勾選的項目必須已選擇更新或新增；沒有勾選的視為新增（不會建立）
+  for (const e of diff.entries) {
+    if (!e.match || e.match.choice !== null) continue;
+    if (selectedRaw.includes(e.key)) return { ok: false, message: "有可能重複的項目尚未選擇更新或新增" };
+    choices.set(e.key, "add");
+  }
   const entries = codeEntries(diff.entries, loaded, data, codes);
   const allowed = new Set(entries.filter((e) => e.disabled === null).map((e) => e.key));
   const selected = new Set(selectedRaw.filter((k) => allowed.has(k)));
   if (selected.size === 0) return { ok: false, message: "沒有勾選要套用的項目" };
 
-  const planned = planTripFileApply(loaded.state, data, { selected, today: deps.today(), newId: deps.newId });
+  const planned = planTripFileApply(loaded.state, data, { selected, today: deps.today(), newId: deps.newId, choices, requireChoices: true });
   if (!planned.ok) return { ok: false, message: planned.issues[0]?.message ?? "檔案內容不正確" };
   const plan = planned.plan;
   const mode = modeOf(loaded, plan);

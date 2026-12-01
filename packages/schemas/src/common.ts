@@ -21,6 +21,8 @@ export const LIMITS = {
   transfers: { min: 0, max: 10 },
   bufferMinutes: { min: 0, max: 240 },
   modelName: 100,
+  // 決策 0013 A：一次造訪的說明（例如「領取行李」）
+  visitNote: 80,
 } as const;
 
 export const uuid = z.uuid();
