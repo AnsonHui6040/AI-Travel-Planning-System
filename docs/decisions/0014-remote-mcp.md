@@ -31,7 +31,7 @@
 - 端點 `apps/web/app/api/mcp`，Streamable HTTP，無狀態（不保存 MCP session），JSON 回應；SDK 為 `@modelcontextprotocol/sdk`（版本固定）。
 - 授權伺服器為 Supabase Auth 的 OAuth 2.1 伺服器（beta），`supabase/config.toml` 的 `[auth.oauth_server]`；同意頁 `apps/web/app/oauth/consent`。
 - Protected Resource Metadata（RFC 9728）在 `/.well-known/oauth-protected-resource` 與 `/.well-known/oauth-protected-resource/api/mcp`；未帶 token 時回 401 與 `WWW-Authenticate: Bearer resource_metadata="…"`。
-- 資料庫一律以使用者的 access token 存取（RLS 照常生效），MCP 路徑不使用 service role、不解密 Vault 中的 key、不對外 fetch。
+- 資料庫一律以使用者的 access token 存取（RLS 照常生效），MCP 路徑不解密 Vault 中的 key、不對外 fetch，也不使用 service role；唯一的狹窄例外是移除個資（S-07）：OAuth token 呼叫不了 `list_trip_sensitive_fields`（42501），App 用來從自由文字移除成員全名、電話、電子郵件的已知值取不到，若略過就會在沒有移除的情況下送出。伺服器因此以 service role 只呼叫 `mcp_scrub_values(p_trip, p_requester)`（security definer，擁有者 `atps_pii_keeper`，只授權 `service_role`），回傳該行程所有成員的敏感欄位值（不看分享開關，因為只用來移除文字），請求者須為行程成員（任何角色）。值只留在伺服器記憶體，不回傳給使用者或 agent、不寫 log；取得失敗時 fail closed（工具回通用失敗訊息，不輸出任何行程內容），不退回空值。`get_trip`、`check_day`、`list_proposals` 的名稱與說明文字、`export_trip_file` 的自由文字都經同一份已知值移除。
 - `guardMcpRequest` 取代瀏覽器用的 `guardRequest`：有 `Origin` 時須在允許清單（防 DNS rebinding）；token 須有 `sub` 與 `client_id`（只接受 OAuth 發出的 token），`aud` 須為 MCP 端點網址或 `authenticated`；每位使用者設速率限制。
 
 ## 4. 工具

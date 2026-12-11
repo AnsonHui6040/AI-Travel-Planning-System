@@ -2,6 +2,9 @@
 // 純函式、不 import server-only，方便單元測試；Supabase 與環境變數在 supabase.ts 組成
 
 export const MCP_ENDPOINT = "mcp";
+// Custom Access Token Hook（migration 20261211100000）把 OAuth client 發出的 token 的 aud 改為這個值；
+// Supabase 不理會 RFC 8707 的 resource 參數，所以不以端點網址為 aud
+export const MCP_AUDIENCE = "atps-mcp";
 export const MCP_RATE_LIMIT = 60;
 export const MCP_RATE_WINDOW_SECONDS = 60;
 const RESOURCE_NAME = "AI 旅行規劃系統";
@@ -55,10 +58,9 @@ function deny(status: number, message: string, headers: Record<string, string> =
   return { ok: false, response: Response.json({ error: message }, { status, headers }) };
 }
 
-function audienceMatches(aud: McpClaims["aud"], accepted: readonly string[]): boolean {
+function audienceMatches(aud: McpClaims["aud"]): boolean {
   if (aud === undefined) return false;
-  const list = Array.isArray(aud) ? aud : [aud];
-  return list.some((value) => accepted.includes(value));
+  return (Array.isArray(aud) ? aud : [aud]).includes(MCP_AUDIENCE);
 }
 
 export async function guardMcpRequest(request: Request, deps: McpGuardDeps): Promise<McpGuardResult> {
@@ -73,7 +75,7 @@ export async function guardMcpRequest(request: Request, deps: McpGuardDeps): Pro
   const invalid = () => deny(401, "授權無效或已過期", { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${metadata}"` });
   const claims = await deps.verifyToken(token);
   if (!claims?.sub || !claims.client_id) return invalid(); // 只接受 OAuth 發出的 token
-  if (!audienceMatches(claims.aud, [mcpResourceUrl(deps.siteUrl), "authenticated"])) return invalid();
+  if (!audienceMatches(claims.aud)) return invalid(); // 一般登入的 token（aud 為 authenticated）不能呼叫 MCP
 
   const allowed = await deps.checkRateLimit(token, MCP_ENDPOINT, MCP_RATE_LIMIT, MCP_RATE_WINDOW_SECONDS);
   if (!allowed) return deny(429, "請求過於頻繁，請稍後再試", { "retry-after": String(MCP_RATE_WINDOW_SECONDS) });

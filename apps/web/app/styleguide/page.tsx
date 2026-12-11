@@ -153,6 +153,20 @@ function Panel({ theme, title }: { theme: "light" | "dark"; title: string }) {
       </ul>
       <p className="muted">核取方塊外圍至少 44px；完成的項目排在後面並加刪除線。Viewer 只能檢視。</p>
 
+      <h3>授權清單項目（決策 0014）</h3>
+      <ul className="agent-list" aria-label={`${title}授權清單範例`}>
+        <li>
+          <form>
+            <span className="agent-name">Claude Code</span>
+            <span className="agent-meta">claude.ai，openid、email，2026-12-11 14:30</span>
+            <button className="danger" type="button">
+              撤銷
+            </button>
+          </form>
+        </li>
+      </ul>
+      <p className="muted">名稱與網址由應用程式自行註冊，只供辨識；撤銷先以確認視窗確認。</p>
+
       <h3>單選選項</h3>
       <fieldset className="choices">
         <legend>發生什麼事？</legend>

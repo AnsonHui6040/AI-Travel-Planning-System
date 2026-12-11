@@ -4,6 +4,7 @@ import { SupabaseChangeWriter, SupabaseItineraryRepository } from "@atps/db";
 import { changePayload, uuid } from "@atps/schemas";
 import { createLogger } from "@atps/security";
 import type { ProposalsDeps } from "./proposals-core";
+import { resolveAccess, type ServerAccess } from "./session-access";
 import { createSupabaseServerClient, supabaseGuardDeps } from "./supabase";
 
 const FIELD_LABELS: Record<string, string> = {
@@ -83,10 +84,11 @@ export type ProposalsView =
       changeLog: ChangeLogView[];
     };
 
-export async function loadProposals(tripId: string): Promise<ProposalsView> {
-  const session = await createSupabaseServerClient();
-  const { data: auth } = await session.auth.getUser();
-  if (!auth.user) return { state: "signed_out" };
+export async function loadProposals(tripId: string, injected?: ServerAccess): Promise<ProposalsView> {
+  const access = await resolveAccess(injected);
+  if (!access) return { state: "signed_out" };
+  const { session } = access;
+  const auth = { user: { id: access.userId } };
   if (!uuid.safeParse(tripId).success) return { state: "not_found" };
   const { data: trip } = await session.from("trips").select("name, current_version").eq("id", tripId).maybeSingle();
   if (!trip) return { state: "not_found" };

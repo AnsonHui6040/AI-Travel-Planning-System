@@ -220,6 +220,7 @@ test("「更多」列出其餘頁面，每個頁面由分頁兩次點擊內可�
     `/trips/${tripId}/today/check`,
     "/settings/ai",
     "/settings/api-keys",
+    "/settings/agents",
     "/settings/memories",
     "/",
   ]) {

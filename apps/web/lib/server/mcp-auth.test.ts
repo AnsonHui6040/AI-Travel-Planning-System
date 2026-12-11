@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  MCP_AUDIENCE,
   bearerToken,
   guardMcpRequest,
   mcpResourceMetadataUrl,
@@ -22,7 +23,7 @@ function deps(overrides: Partial<McpGuardDeps> = {}): McpGuardDeps {
   return {
     siteUrl: SITE,
     allowedOrigins: [SITE],
-    verifyToken: vi.fn(async () => ({ sub: USER, client_id: "client-1", aud: "authenticated" }) as McpClaims),
+    verifyToken: vi.fn(async () => ({ sub: USER, client_id: "client-1", aud: MCP_AUDIENCE }) as McpClaims),
     checkRateLimit: vi.fn(async () => true),
     ...overrides,
   };
@@ -91,19 +92,22 @@ describe("guardMcpRequest", () => {
   });
 
   it.each([
-    ["缺 sub", { client_id: "c", aud: "authenticated" }],
-    ["缺 client_id（不是 OAuth 發出的 token）", { sub: USER, aud: "authenticated" }],
+    ["缺 sub", { client_id: "c", aud: MCP_AUDIENCE }],
+    ["缺 client_id（不是 OAuth 發出的 token）", { sub: USER, aud: MCP_AUDIENCE }],
     ["缺 aud", { sub: USER, client_id: "c" }],
+    ["aud 為 authenticated（Hook 沒有改 aud 的 token）", { sub: USER, client_id: "c", aud: "authenticated" }],
+    ["aud 為 MCP 端點網址", { sub: USER, client_id: "c", aud: RESOURCE }],
     ["aud 不符", { sub: USER, client_id: "c", aud: "https://other.example/api/mcp" }],
-    ["aud 陣列不符", { sub: USER, client_id: "c", aud: ["x", "y"] }],
+    ["aud 陣列不符", { sub: USER, client_id: "c", aud: ["x", "authenticated"] }],
   ])("%s 回 401", async (_name, claims) => {
     const result = await guardMcpRequest(request({ authorization: "Bearer t" }), deps({ verifyToken: async () => claims as McpClaims }));
     expect(result.ok).toBe(false);
     if (!result.ok) expect(result.response.status).toBe(401);
   });
 
-  it("aud 為資源網址或陣列包含時通過", async () => {
-    for (const aud of [RESOURCE, ["x", "authenticated"], [RESOURCE]]) {
+  it("aud 為 atps-mcp（或陣列包含）時通過", async () => {
+    expect(MCP_AUDIENCE).toBe("atps-mcp");
+    for (const aud of [MCP_AUDIENCE, ["x", MCP_AUDIENCE], [MCP_AUDIENCE]]) {
       const result = await guardMcpRequest(
         request({ authorization: "Bearer t" }),
         deps({ verifyToken: async () => ({ sub: USER, client_id: "c", aud }) }),
