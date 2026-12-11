@@ -29,6 +29,8 @@ comment on function public.mcp_scrub_values(uuid, uuid) is
   '只供伺服器移除遠端 MCP 輸出中的個資：回傳行程所有成員的敏感欄位值（不看分享開關），值不離開伺服器、不回傳給使用者或 agent；請求者須為該行程成員。';
 
 -- 擁有者、權限與 ai_sensitive_fields 相同：只具備 Vault 與本表所需的權限，只授權 service_role
+grant create on schema public to atps_pii_keeper;
 alter function public.mcp_scrub_values(uuid, uuid) owner to atps_pii_keeper;
+revoke create on schema public from atps_pii_keeper;
 revoke all on function public.mcp_scrub_values(uuid, uuid) from public, anon, authenticated;
 grant execute on function public.mcp_scrub_values(uuid, uuid) to service_role;
