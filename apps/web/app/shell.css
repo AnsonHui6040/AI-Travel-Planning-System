@@ -580,3 +580,40 @@ input[type="date"]::-webkit-date-and-time-value,
 input[type="time"]::-webkit-date-and-time-value {
   text-align: left;
 }
+
+/* 決策 0014 M1：已連接的 agent 清單（設定頁與 /styleguide 共用） */
+.agent-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-list > li {
+  border-bottom: 1px solid var(--line);
+  padding: 0.6rem 0;
+}
+
+.agent-list form {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 0.15rem 0.75rem;
+}
+
+.agent-name {
+  grid-column: 1;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.agent-meta {
+  grid-column: 1;
+  font-size: var(--fs-small);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.agent-list button {
+  grid-column: 2;
+  grid-row: 1 / span 2;
+}

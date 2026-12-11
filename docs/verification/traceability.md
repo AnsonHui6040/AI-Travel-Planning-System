@@ -219,3 +219,18 @@ runner 與判定器：T15（`evals/`）。CI 以錄製回應驗證判定器；�
 | 航班預訂關聯機場：機場造訪接報到不加交通與緩衝；沒有機場造訪時以到機場的交通計算；沒有關聯時預設 45 分鐘（T09–T12）；checkDay 同一規則 | 0013-P0 | `trip-file-p0.test.ts`；`packages/core/src/bookings.test.ts`；E2E | 已驗收 |
 | 同一地點的兩次造訪之間沒有交通資料時不加預設交通（T18） | 0013-P0 | `trip-file-p0.test.ts` | 已驗收 |
 | schedule 的計算修訂號與交通來源；第 9 條數字欄位含 travel_minutes | 0013-P0 | `trip-file-p0.test.ts`；`trip-file-report.test.ts`；`apps/web/lib/trip-file-text.ts` | 已驗收 |
+
+## 決策 0014 遠端 MCP（M1）
+
+pgTAP 的列在 M1 實作時尚未在本機執行（開發容器沒有 Docker），執行 `supabase db reset` 與 `supabase test db` 通過後改為已驗收。
+
+| 項目 | 負責 Task | 對應測試或項目 | 狀態 |
+|---|---|---|---|
+| MCP 路徑不解密 Vault 的 API key、不對外 fetch，也不使用 service role（唯一例外：經 `mcp_scrub_values` 讀取敏感欄位值以移除個資）：載入器只接受以 OAuth token 建立的 client（`mcp-loaders.ts`） | 0014-M1 | `apps/web/lib/server/mcp-tools/server.test.ts`（工具只經注入的載入器）；`tooling/booking-ai-boundary.test.ts`（AI 入口不讀取預訂） | 已驗收 |
+| MCP 輸出移除成員全名、電話、電子郵件（S-07）：OAuth token 呼叫不了 `list_trip_sensitive_fields`，已知值改由 service_role 的 `mcp_scrub_values` 取得（含未分享的值，只用於移除、不回傳）；`get_trip`、`export_trip_file`、`check_day`、`list_proposals` 的文字都移除；取不到已知值時 fail closed，App 行為不變 | 0014-M1 | `apps/web/lib/server/trip-file-state.test.ts`；`apps/web/lib/server/scrub-core.test.ts`；`apps/web/lib/server/mcp-loaders.test.ts`；`apps/web/lib/server/mcp-tools/server.test.ts`；pgTAP `supabase/tests/35_mcp_scrub_values.test.sql` | 部分（pgTAP 未執行） |
+| OAuth token 的 `aud` 必須含 `atps-mcp`；`authenticated`、端點網址與缺 `aud` 都回 401；一般登入的 token 不能呼叫 MCP | 0014-M1 | `apps/web/lib/server/mcp-auth.test.ts` | 已驗收 |
+| Custom Access Token Hook 只對有 `client_id` 的 token 把 `aud` 改為 `atps-mcp`，其餘 claims 不變；函式只授權 `supabase_auth_admin` | 0014-M1 | pgTAP `supabase/tests/35_mcp_audience_hook.test.sql` | 部分 |
+| OAuth token（JWT 有 `client_id`）讀不到、寫不進預訂、記帳資料、記憶與敏感欄位（`AS RESTRICTIVE` policy） | 0014-M1 | pgTAP `supabase/tests/35_mcp_oauth_restrictions.test.sql` | 部分 |
+| OAuth token 呼叫 `save_sensitive_field`、`set_sensitive_sharing`、`list_trip_sensitive_fields`、`trip_memories`、`save_expense`、`create_post_trip_memory_proposals`、`decide_memory_proposal` 以 42501 拒絕；同一位使用者的一般 session 不受影響；行程、項目、清單與編輯函式對 OAuth token 仍開放 | 0014-M1 | pgTAP `supabase/tests/35_mcp_oauth_restrictions.test.sql` | 部分 |
+| 讀取工具 `get_trip`、`export_trip_file`（只限 Owner、Companion）、`check_day`、`list_proposals` 只讀取、以本人 token 查詢；錯誤回短訊息；輸出不含備註、地址、預約碼、全名、電話、電子郵件 | 0014-M1 | `apps/web/lib/server/mcp-tools/server.test.ts` | 已驗收 |
+| 設定頁「已連接的 agent」列出本人的授權並可撤銷（`danger`＋`window.confirm`）；撤銷前檢查登入、速率限制與 clientId 格式 | 0014-M1 | `apps/web/lib/server/agents-core.test.ts`；`tooling/ui-buttons.test.ts`；E2E `ux-logic.spec.ts`（更多頁連結） | 已驗收 |

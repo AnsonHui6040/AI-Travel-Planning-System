@@ -23,7 +23,7 @@ import { availabilitySlot, segmentPlans, storedMobilityEstimate, tripBaselineDat
 import { photoDisplay, type PhotoView } from "../photo-display";
 import type { DayPlan } from "./day-approval-core";
 import { loadBookingConstraints } from "./bookings";
-import { createSupabaseServerClient } from "./supabase";
+import { resolveAccess, type ServerAccess } from "./session-access";
 
 // T29、T30：每日時段草案與可行性驗證的畫面資料。以使用者 session（RLS）讀取。
 // 已批准的日期顯示資料庫中的時段；其餘日期由 core 的 planFeasibleDays 計算（不寫入），
@@ -155,10 +155,11 @@ function manualPlan(
   return { days, issues: days.flatMap((d) => checkDay(d, { baseline, items, segment, bookedItemIds: booked, ...places })), returned: [] };
 }
 
-export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
-  const session = await createSupabaseServerClient();
-  const { data: auth } = await session.auth.getUser();
-  if (!auth.user) return { state: "signed_out" };
+// access：遠端 MCP 注入以 OAuth token 建立的 client；沒有時用 cookie session
+export async function loadDayDraft(tripId: string, injected?: ServerAccess): Promise<DayDraftView> {
+  const access = await resolveAccess(injected);
+  if (!access) return { state: "signed_out" };
+  const { session } = access;
   if (!uuid.safeParse(tripId).success) return { state: "not_found" };
   const { data: trip } = await session.from("trips").select("name, status, current_version, reverify_enabled, timezone, manual_schedule").eq("id", tripId).maybeSingle();
   if (!trip) return { state: "not_found" };
@@ -168,7 +169,7 @@ export async function loadDayDraft(tripId: string): Promise<DayDraftView> {
   const parsedBaseline = stored?.confirmed_at ? tripBaselineData.safeParse(stored.data) : null;
   if (!parsedBaseline?.success) return { state: "no_baseline", tripName };
 
-  const { data: member } = await session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", auth.user.id).maybeSingle();
+  const { data: member } = await session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", access.userId).maybeSingle();
   const role = (member?.role as string | undefined) ?? null;
 
   const { data: rows, error } = await session

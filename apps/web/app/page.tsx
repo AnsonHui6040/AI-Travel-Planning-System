@@ -112,6 +112,7 @@ export default async function HomePage() {
         <Link href="/settings/memories">記憶</Link>
         <Link href="/settings/ai">AI 設定</Link>
         <Link href="/settings/api-keys">API key</Link>
+        <Link href="/settings/agents">已連接的 agent</Link>
         <Link href="/styleguide">元件樣板</Link>
       </nav>
       <SignOutForm />

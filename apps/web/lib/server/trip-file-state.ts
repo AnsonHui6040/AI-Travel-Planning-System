@@ -2,10 +2,10 @@ import "server-only";
 import { DEFAULT_TRAVEL_MINUTES, legGapMinutes, type FileState, type LegSource, type StatePlace, type StateVisit } from "@atps/core";
 import { SupabaseSensitiveFields } from "@atps/db";
 import { availabilitySlot, storedMobilityEstimate, tripBaselineData, uuid, type TripBaselineData } from "@atps/schemas";
-import { buildImportPayload } from "@atps/security";
 import { loadEditContext } from "./item-edit";
 import type { EditContext } from "./item-edit-core";
-import { createSupabaseServerClient } from "./supabase";
+import { makeScrub, resolveKnownValues } from "./scrub-core";
+import { resolveAccess, type ServerAccess } from "./session-access";
 
 // 決策 0012：設定檔的目前狀態。以使用者本人的 session（RLS）讀取；預訂不讀取預約碼。
 // 匯出的是整個行程中可以排入的地點（已核實、部分核實或使用者確認的 Primary）；未核實的 AI 研究候選不在檔案中，匯入時也不受影響。
@@ -24,23 +24,26 @@ export interface TripFileContext {
   role: "owner" | "companion" | "viewer";
 }
 
-export async function loadTripFileContext(tripId: string): Promise<TripFileContext | null> {
+// access：遠端 MCP 注入以 OAuth token 建立的 client（OAuth token 讀不到預訂與敏感欄位，這兩項在檔案中為空，見決策 0014 第 5 節）。
+// 移除個資用的已知值：App 以本人 session 讀取；MCP 的 OAuth token 呼叫不了該函式，改由 access.knownSensitiveValues 注入，
+// 注入的提供者失敗時整個載入失敗（fail closed），不退回空值
+export async function loadTripFileContext(tripId: string, injected?: ServerAccess): Promise<TripFileContext | null> {
   if (!uuid.safeParse(tripId).success) return null;
-  const session = await createSupabaseServerClient();
-  const { data: auth } = await session.auth.getUser();
-  if (!auth.user) return null;
+  const access = await resolveAccess(injected);
+  if (!access) return null;
+  const { session } = access;
   const [{ data: trip }, { data: member }, { data: stored }] = await Promise.all([
     session.from("trips").select("id, name, destination, timezone, status, revision").eq("id", tripId).maybeSingle(),
-    session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", auth.user.id).maybeSingle(),
+    session.from("trip_members").select("role").eq("trip_id", tripId).eq("user_id", access.userId).maybeSingle(),
     session.from("trip_baselines").select("data, confirmed_at").eq("trip_id", tripId).eq("version", 1).maybeSingle(),
   ]);
   if (!trip || !member) return null;
   const parsedBaseline = stored?.confirmed_at ? tripBaselineData.safeParse(stored.data) : null;
   if (!parsedBaseline?.success) return null;
-  const edit = await loadEditContext(tripId);
+  const edit = await loadEditContext(tripId, access);
   if (!edit) return null;
 
-  const [{ data: rows }, { data: bookingRows }, { data: listRows }, { data: listItemRows }, { data: legRows }, { data: segmentRows }, sensitive] = await Promise.all([
+  const [{ data: rows }, { data: bookingRows }, { data: listRows }, { data: listItemRows }, { data: legRows }, { data: segmentRows }, known] = await Promise.all([
     session
       .from("itinerary_items")
       .select(
@@ -57,11 +60,10 @@ export async function loadTripFileContext(tripId: string): Promise<TripFileConte
     session.from("checklist_items").select("id, list_id, text, checked, created_at").eq("trip_id", tripId).order("created_at").limit(2000),
     session.from("travel_legs").select("from_item_id, to_item_id, mode, minutes").eq("trip_id", tripId).limit(500),
     session.from("mobility_segments").select("from_item_id, to_item_id, estimates").eq("trip_id", tripId).limit(500),
-    new SupabaseSensitiveFields(session).listForTrip(tripId).catch(() => []),
+    resolveKnownValues(access.knownSensitiveValues, async () => (await new SupabaseSensitiveFields(session).listForTrip(tripId)).map((s) => s.value), tripId),
   ]);
 
-  const known = sensitive.map((s) => s.value);
-  const scrub = (text: string) => buildImportPayload(text, { knownValues: known }).text || text;
+  const scrub = makeScrub(known);
   const scrubOrNull = (text: unknown) => (typeof text === "string" && text !== "" ? scrub(text) : null);
 
   const fresh = (fetched: unknown) => typeof fetched === "string" && Date.now() - Date.parse(fetched) <= COORD_DAYS * 86_400_000;

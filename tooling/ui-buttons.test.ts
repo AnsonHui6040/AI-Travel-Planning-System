@@ -56,6 +56,7 @@ describe("不可逆操作先確認", () => {
   const persisted = [
     "apps/web/app/settings/memories/memory-forms.tsx",
     "apps/web/app/settings/api-keys/api-key-forms.tsx",
+    "apps/web/app/settings/agents/agent-forms.tsx",
     "apps/web/app/trips/[tripId]/proposals/proposal-forms.tsx",
     "apps/web/app/trips/[tripId]/members/member-forms.tsx",
     "apps/web/app/trips/[tripId]/timeline/timeline-forms.tsx",

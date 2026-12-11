@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { FEASIBILITY_LABELS } from "@atps/core";
 import { createLogger } from "@atps/security";
 import { loadDayDraft } from "./day-draft";
+import type { ServerAccess } from "./session-access";
 import { EditStoreError, type EditContext, type EditDeps } from "./item-edit-core";
 import { createSupabaseServerClient, supabaseGuardDeps } from "./supabase";
 
@@ -15,8 +16,8 @@ function storeError(code: string | undefined): EditStoreError {
   return new EditStoreError("unknown");
 }
 
-export async function loadEditContext(tripId: string): Promise<EditContext | null> {
-  const view = await loadDayDraft(tripId);
+export async function loadEditContext(tripId: string, access?: ServerAccess): Promise<EditContext | null> {
+  const view = await loadDayDraft(tripId, access);
   if (view.state !== "ok") return null;
   return {
     tripStatus: view.tripStatus as EditContext["tripStatus"],

@@ -292,9 +292,10 @@ max_frequency = "5s"
 # uri = "pg-functions://postgres/auth/before-user-created-hook"
 
 # This hook runs before a token is issued and allows you to add additional claims based on the authentication method used.
-# [auth.hook.custom_access_token]
-# enabled = true
-# uri = "pg-functions://<database>/<schema>/<hook_name>"
+# 決策 0014 M1：OAuth client 發出的 token（claims 有 client_id）的 aud 改為 atps-mcp，其餘 token 不變
+[auth.hook.custom_access_token]
+enabled = true
+uri = "pg-functions://postgres/private/mcp_access_token_hook"
 
 # Configure one of the supported SMS providers: `twilio`, `twilio_verify`, `messagebird`, `textlocal`, `vonage`.
 [auth.sms.twilio]
@@ -390,12 +391,12 @@ enabled = false
 
 # OAuth server configuration
 [auth.oauth_server]
-# Enable OAuth server functionality
-enabled = false
-# Path for OAuth consent flow UI
+# 決策 0014：遠端 MCP 以 Supabase Auth 的 OAuth 2.1 伺服器授權（beta）
+enabled = true
+# 同意頁在 apps/web/app/oauth/consent
 authorization_url_path = "/oauth/consent"
-# Allow dynamic client registration
-allow_dynamic_registration = false
+# 決策 0014：開放動態註冊，同意頁顯示 client 名稱與 redirect 網域
+allow_dynamic_registration = true
 
 [edge_runtime]
 enabled = true

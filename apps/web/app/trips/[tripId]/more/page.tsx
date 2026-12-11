@@ -55,6 +55,7 @@ export default async function MorePage({ params }: { params: Promise<{ tripId: s
         { href: "/settings/memories", label: "我的記憶", note: "個人偏好與旅後記憶提案" },
         { href: "/settings/ai", label: "AI 設定", note: "各角色使用的模型" },
         { href: "/settings/api-keys", label: "API key", note: "Claude、Gemini、Google Maps" },
+        { href: "/settings/agents", label: "已連接的 agent", note: "MCP 授權，可撤銷" },
         { href: "/", label: "所有行程", note: "回到行程清單" },
       ],
     },
