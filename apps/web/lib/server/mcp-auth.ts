@@ -1,0 +1,82 @@
+// 遠端 MCP 的驗證（決策 0014）：資源 metadata、Bearer token 取得與請求守門。
+// 純函式、不 import server-only，方便單元測試；Supabase 與環境變數在 supabase.ts 組成
+
+export const MCP_ENDPOINT = "mcp";
+export const MCP_RATE_LIMIT = 60;
+export const MCP_RATE_WINDOW_SECONDS = 60;
+const RESOURCE_NAME = "AI 旅行規劃系統";
+
+export interface McpClaims {
+  sub?: string;
+  client_id?: string;
+  aud?: string | string[];
+  [key: string]: unknown;
+}
+
+export interface McpGuardDeps {
+  siteUrl: string;
+  allowedOrigins: readonly string[];
+  verifyToken: (token: string) => Promise<McpClaims | null>;
+  checkRateLimit: (token: string, endpoint: string, limit: number, windowSeconds: number) => Promise<boolean>;
+}
+
+export interface McpUser {
+  id: string;
+  clientId: string;
+}
+
+export type McpGuardResult = { ok: true; token: string; user: McpUser } | { ok: false; response: Response };
+
+export function mcpResourceUrl(siteUrl: string): string {
+  return `${new URL(siteUrl).origin}/api/mcp`;
+}
+
+export function mcpResourceMetadataUrl(siteUrl: string): string {
+  return `${new URL(siteUrl).origin}/.well-known/oauth-protected-resource/api/mcp`;
+}
+
+// RFC 9728：授權伺服器為 Supabase Auth 的 OAuth 2.1 server
+export function protectedResourceMetadata(siteUrl: string, supabaseUrl: string) {
+  return {
+    resource: mcpResourceUrl(siteUrl),
+    authorization_servers: [`${supabaseUrl.replace(/\/+$/, "")}/auth/v1`],
+    bearer_methods_supported: ["header"],
+    resource_name: RESOURCE_NAME,
+  };
+}
+
+// token 只從 Authorization 標頭取得，不接受網址參數（避免進入 log 與 Referer）
+export function bearerToken(request: Request): string | null {
+  const match = /^Bearer\s+(\S+)$/i.exec(request.headers.get("authorization")?.trim() ?? "");
+  return match?.[1] ?? null;
+}
+
+function deny(status: number, message: string, headers: Record<string, string> = {}): McpGuardResult {
+  return { ok: false, response: Response.json({ error: message }, { status, headers }) };
+}
+
+function audienceMatches(aud: McpClaims["aud"], accepted: readonly string[]): boolean {
+  if (aud === undefined) return false;
+  const list = Array.isArray(aud) ? aud : [aud];
+  return list.some((value) => accepted.includes(value));
+}
+
+export async function guardMcpRequest(request: Request, deps: McpGuardDeps): Promise<McpGuardResult> {
+  // DNS rebinding 防護：瀏覽器一定會帶 Origin；agent 由伺服器端呼叫，不帶 Origin 的請求放行
+  const origin = request.headers.get("origin");
+  if (origin && !deps.allowedOrigins.includes(origin)) return deny(403, "來源不符");
+
+  const metadata = mcpResourceMetadataUrl(deps.siteUrl);
+  const token = bearerToken(request);
+  if (!token) return deny(401, "需要授權", { "www-authenticate": `Bearer resource_metadata="${metadata}"` });
+
+  const invalid = () => deny(401, "授權無效或已過期", { "www-authenticate": `Bearer error="invalid_token", resource_metadata="${metadata}"` });
+  const claims = await deps.verifyToken(token);
+  if (!claims?.sub || !claims.client_id) return invalid(); // 只接受 OAuth 發出的 token
+  if (!audienceMatches(claims.aud, [mcpResourceUrl(deps.siteUrl), "authenticated"])) return invalid();
+
+  const allowed = await deps.checkRateLimit(token, MCP_ENDPOINT, MCP_RATE_LIMIT, MCP_RATE_WINDOW_SECONDS);
+  if (!allowed) return deny(429, "請求過於頻繁，請稍後再試", { "retry-after": String(MCP_RATE_WINDOW_SECONDS) });
+
+  return { ok: true, token, user: { id: claims.sub, clientId: claims.client_id } };
+}

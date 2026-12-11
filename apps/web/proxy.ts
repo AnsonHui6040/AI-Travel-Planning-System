@@ -42,7 +42,8 @@ export const config = {
   matcher: [
     {
       // .well-known/workflow/ 為 Vercel Workflow 內部路徑，不可被 proxy 攔截
-      source: "/((?!api|_next/static|_next/image|favicon.ico|.well-known/workflow/).*)",
+      // .well-known/oauth-protected-resource 為 MCP 的授權探索（RFC 9728），是公開的 JSON，不需 session 與 CSP
+      source: "/((?!api|_next/static|_next/image|favicon.ico|.well-known/workflow/|.well-known/oauth-protected-resource).*)",
       missing: [
         { type: "header", key: "next-router-prefetch" },
         { type: "header", key: "purpose", value: "prefetch" },

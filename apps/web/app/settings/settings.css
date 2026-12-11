@@ -209,3 +209,20 @@
   color: var(--text);
   margin-bottom: 0.25rem;
 }
+
+/* 決策 0014：OAuth 同意頁的申請資訊 */
+.settings dl {
+  margin: 1rem 0;
+  display: grid;
+  gap: 0.25rem;
+}
+
+.settings dt {
+  color: var(--muted);
+  font-size: var(--fs-body);
+}
+
+.settings dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
