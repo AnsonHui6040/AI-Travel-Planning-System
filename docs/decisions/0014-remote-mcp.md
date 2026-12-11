@@ -3,7 +3,7 @@
 | 項目 | 內容 |
 |---|---|
 | 日期 | 2026-12-11 |
-| 狀態 | 已決定（2026-12-11 使用者選定第 2 節全部項目）；實作分 M0、M1、M2 三個 PR；M0 進行中 |
+| 狀態 | 已決定（2026-12-11 使用者選定第 2 節全部項目）；實作分 M0、M1、M2 三個 PR；M0 已在本機驗證（#77） |
 | 原因 | 使用者希望在不同 agent（Claude.ai、Claude Code、ChatGPT、Cursor 等）的對話中直接讀取、修改、儲存行程與處理選擇，換 agent 或對話中斷都不會失去資料 |
 | 原則 | agent 以使用者自己的訂閱思考，系統只經 MCP 提供工具；系統不經手任何 AI 憑證；寫入一律經現有核心函式，生效方式與 App 相同 |
 | 設計草案 | Claude Doc「遠端 MCP server 設計（草案）」 |
@@ -60,7 +60,7 @@ OAuth access token 是一般的使用者 JWT，agent 可以繞過 MCP 直接呼�
 ## 7. 待驗證
 
 - Supabase OAuth 2.1 伺服器仍為 beta。
-- Supabase 是否支援 Client ID Metadata Document 與 RFC 8707 `resource` 參數，文件未提及。
+- M0 實測（Supabase CLI 3.2.0）：不支援 Client ID Metadata Document，`resource` 參數不影響 `aud`；改以 Custom Access Token Hook 設定 `aud`，PostgREST 不檢查 `aud`（M1 實作）。
 - 正式環境的 JWT 改用非對稱簽章（RS256 或 ES256），以 JWKS 驗證。
 
 ## 來源
