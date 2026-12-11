@@ -26,7 +26,7 @@ export function AgentList({ grants }: { grants: Array<Grant & { grantedLabel: st
             <form
               action={action}
               onSubmit={(event) => {
-                if (!window.confirm(`撤銷「${g.name}」的授權？它的連線會立即中斷，之後要重新授權才能使用。`)) event.preventDefault();
+                if (!window.confirm(`撤銷「${g.name}」的授權？之後要重新授權才能使用。`)) event.preventDefault();
               }}
             >
               <input type="hidden" name="clientId" value={g.clientId} />

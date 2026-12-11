@@ -35,6 +35,16 @@
 | pgTAP | `35_mcp_audience_hook.test.sql`（11）、`35_mcp_oauth_restrictions.test.sql`（30）、`35_mcp_scrub_values.test.sql`（15：service_role 對成員請求者取得含未分享的全部值、非成員與不存在的行程回空、不混入其他行程、一般 session 與 OAuth token 都 42501、成員被移除後值不再回傳、security definer 與擁有者）：**已撰寫，未執行**（開發容器沒有 Docker 與 Supabase） |
 | E2E | 未執行（`ux-logic.spec.ts` 只加了「更多」頁的設定連結檢查；沒有新的 E2E 流程） |
 
+## 本機端到端結果（裝置測試）
+
+| 項目 | 結果 |
+|---|---|
+| a–d（授權、`tools/list` 五個工具、`aud` 為 `atps-mcp`、PostgREST 對預訂等敏感資料的限制） | PASS |
+| c：行程中的某位成員全名 | PASS，輸出中的全名被取代為〔已移除姓名〕 |
+| e：`/settings/agents` 撤銷 | refresh token 之後失敗；但**修正前**已發出的 access token 在到期（最長 3600 秒）前 `/api/mcp` 仍可使用，原因是 `guardMcpRequest` 只以 `getClaims` 驗簽章與到期，Auth server 刪除 session 後看不出來 |
+| e 修正後 | `guardMcpRequest` 在 claim 檢查與速率限制之後，以 `auth.getUser(token)` 向 Auth server 確認 session 仍存在且使用者等於 `sub`（依賴 `McpGuardDeps.sessionUserId`）；撤銷後 `/api/mcp` 回 401 invalid_token。單元測試：已撤銷 401、使用者不符 401、Auth server 例外 fail closed、session 有效通過、claim 不符與速率限制時不詢問 Auth server。**修正後的實機重測尚未執行**（需在本機重做 e） |
+| 殘餘 | 直接以已撤銷但未到期的 token 呼叫 PostgREST 仍可用到 `exp`（最長一小時）：PostgREST 只驗 JWT 簽章與到期，不查 session；不在資料庫端處理。可讀寫範圍仍受 RESTRICTIVE policy 限制（預訂、記帳、記憶、敏感欄位仍被拒絕） |
+
 ## 尚未驗證，需在本機執行
 
 1. `supabase stop && supabase start`（`config.toml` 的 hook 設定生效）；`supabase db reset` 確認三個 migration 可套用（含 `mcp_scrub_values` 需要 `atps_pii_keeper` 對 `vault.decrypted_secrets`、`member_sensitive_fields`、`trip_members` 的既有權限）（特別是對擁有者為 `atps_*` 的函式做 `create or replace`，沿用 `approve_day` 等既有做法）。
@@ -44,9 +54,11 @@
    - `/api/mcp` 的 `tools/list` 有五個工具；`get_trip`、`export_trip_file`、`check_day`、`list_proposals` 以示範資料（`demo:seed … --phase=planning`）回傳。
    - 在行程備註與項目名稱放入某位成員儲存的全名（該成員的敏感欄位開關全部關閉），`get_trip`、`export_trip_file`、`list_proposals` 的輸出不含該全名；暫時移除 service role key 時這些工具回通用失敗訊息（fail closed）。
    - 以該 access token 直接呼叫 PostgREST：`/rest/v1/bookings`、`/rest/v1/expenses`、`/rest/v1/memories` 回空陣列，`/rest/v1/rpc/list_trip_sensitive_fields` 回 42501；`/rest/v1/trips`、`/rest/v1/itinerary_items` 照常。
-   - `/settings/agents` 列出剛授權的 client，撤銷後該 token 的 refresh 失敗、`/api/mcp` 呼叫失敗。
+   - `/settings/agents` 列出剛授權的 client，撤銷後該 token 的 refresh 失敗、`/api/mcp` 呼叫回 401（修正後需重測，見上表）。
 
 ## 殘餘風險與後續
+
+- 撤銷授權後，已發出的 access token 直接呼叫 PostgREST 仍有效到 `exp`（Supabase 預設最長 3600 秒）；只有 `/api/mcp` 會即時拒絕。畫面只顯示「已撤銷」，不宣稱 token 立即失效。縮短風險的方式是調低 Auth 的 `jwt_expiry`（影響所有登入，未採用）。
 
 - OAuth token 仍可直接呼叫編輯與批准函式（`edit_trip_items`、`apply_owner_change`、`apply_trip_file`、`approve_proposal`、`approve_day`），權限與使用者的 App session 相同，但略過伺服器的重算與確認（決策 0014 第 5 節）。
 - 個資移除只涵蓋已儲存的敏感欄位值與電話、電子郵件的規則：沒有儲存為敏感欄位的全名無法辨識（與 App 的匯出相同）。MCP 路徑因此有一處 service role 使用（`mcp_scrub_values`），範圍與理由見決策 0014 第 3 節。

@@ -84,11 +84,21 @@ async function verifyAccessToken(token: string): Promise<McpClaims | null> {
   return error || !data ? null : (data.claims as McpClaims);
 }
 
+// 向 Auth server 查 token 對應的使用者：GoTrue 在 session 已刪除（撤銷授權、登出）時回錯誤（session_not_found）
+async function liveSessionUserId(token: string): Promise<string | null> {
+  const anonymous = createClient(requireEnv("NEXT_PUBLIC_SUPABASE_URL"), requireEnv("NEXT_PUBLIC_SUPABASE_ANON_KEY"), {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data, error } = await anonymous.auth.getUser(token);
+  return error || !data.user ? null : data.user.id;
+}
+
 export function mcpGuardDeps(): McpGuardDeps {
   return {
     siteUrl: requireEnv("SITE_URL"),
     allowedOrigins: allowedOrigins(),
     verifyToken: verifyAccessToken,
+    sessionUserId: liveSessionUserId,
     checkRateLimit: async (token, endpoint, limit, windowSeconds) => {
       const { data, error } = await createSupabaseTokenClient(token).rpc("check_rate_limit", {
         p_endpoint: endpoint,

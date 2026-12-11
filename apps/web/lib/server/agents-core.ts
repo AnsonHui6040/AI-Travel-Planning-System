@@ -68,7 +68,7 @@ export async function revokeAgentAction(deps: AgentDeps, form: FormData): Promis
   if (!clientId.success) return { ok: false, message: "應用程式編號不正確" };
   try {
     await deps.revoke(clientId.data);
-    return { ok: true, message: "已撤銷，這個應用程式的授權與 token 立即失效" };
+    return { ok: true, message: "已撤銷" };
   } catch {
     return { ok: false, message: "撤銷失敗，請稍後再試" };
   }

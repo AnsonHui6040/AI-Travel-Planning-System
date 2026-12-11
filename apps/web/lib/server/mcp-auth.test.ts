@@ -25,6 +25,7 @@ function deps(overrides: Partial<McpGuardDeps> = {}): McpGuardDeps {
     allowedOrigins: [SITE],
     verifyToken: vi.fn(async () => ({ sub: USER, client_id: "client-1", aud: MCP_AUDIENCE }) as McpClaims),
     checkRateLimit: vi.fn(async () => true),
+    sessionUserId: vi.fn(async () => USER),
     ...overrides,
   };
 }
@@ -114,6 +115,62 @@ describe("guardMcpRequest", () => {
       );
       expect(result.ok).toBe(true);
     }
+  });
+
+  it("session 仍有效（Auth server 回同一位使用者）時通過，並以原 token 詢問", async () => {
+    const d = deps();
+    const result = await guardMcpRequest(request({ authorization: "Bearer t" }), d);
+    expect(result.ok).toBe(true);
+    expect(d.sessionUserId).toHaveBeenCalledWith("t");
+  });
+
+  it("已撤銷的 session（Auth server 查無）回 401 invalid_token", async () => {
+    const result = await guardMcpRequest(request({ authorization: "Bearer t" }), deps({ sessionUserId: async () => null }));
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.response.status).toBe(401);
+    expect(result.response.headers.get("www-authenticate")).toBe(`Bearer error="invalid_token", resource_metadata="${METADATA}"`);
+  });
+
+  it("Auth server 回的使用者與 sub 不同回 401", async () => {
+    const result = await guardMcpRequest(
+      request({ authorization: "Bearer t" }),
+      deps({ sessionUserId: async () => "00000000-0000-0000-0000-00000000000b" }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.response.status).toBe(401);
+  });
+
+  it("詢問 Auth server 時發生例外一律拒絕（fail closed），回應不含 token 或錯誤細節", async () => {
+    const result = await guardMcpRequest(
+      request({ authorization: "Bearer secret-token" }),
+      deps({
+        sessionUserId: async () => {
+          throw new Error("connect ECONNREFUSED secret-token");
+        },
+      }),
+    );
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.response.status).toBe(401);
+    expect(await result.response.text()).not.toContain("secret-token");
+  });
+
+  it("先做便宜的 claim 檢查：claim 不符或 Origin 不符時不詢問 Auth server", async () => {
+    const bad = deps({ verifyToken: async () => ({ sub: USER, client_id: "c", aud: "authenticated" }) });
+    await guardMcpRequest(request({ authorization: "Bearer t" }), bad);
+    expect(bad.sessionUserId).not.toHaveBeenCalled();
+    const origin = deps();
+    await guardMcpRequest(request({ origin: "https://evil.example", authorization: "Bearer t" }), origin);
+    expect(origin.sessionUserId).not.toHaveBeenCalled();
+  });
+
+  it("超過速率限制時不詢問 Auth server（保護 Auth server）", async () => {
+    const d = deps({ checkRateLimit: vi.fn(async () => false) });
+    const result = await guardMcpRequest(request({ authorization: "Bearer t" }), d);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.response.status).toBe(429);
+    expect(d.sessionUserId).not.toHaveBeenCalled();
   });
 
   it("超過速率限制回 429 並附 retry-after", async () => {

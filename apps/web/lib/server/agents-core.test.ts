@@ -55,7 +55,7 @@ describe("formatGrantedAt", () => {
 describe("revokeAgentAction", () => {
   it("以 clientId 撤銷", async () => {
     const d = deps();
-    expect(await revokeAgentAction(d, form(CLIENT))).toEqual({ ok: true, message: "已撤銷，這個應用程式的授權與 token 立即失效" });
+    expect(await revokeAgentAction(d, form(CLIENT))).toEqual({ ok: true, message: "已撤銷" });
     expect(d.revoke).toHaveBeenCalledWith(CLIENT);
     expect(d.checkRateLimit).toHaveBeenCalledWith("oauth.revoke", 10, 60);
   });

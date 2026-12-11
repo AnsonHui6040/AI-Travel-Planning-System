@@ -49,6 +49,8 @@
 
 OAuth access token 是一般的使用者 JWT，agent 可以繞過 MCP 直接呼叫 PostgREST。`auth.jwt() ->> 'client_id'` 有值時，以 `AS RESTRICTIVE` policy 與函式檢查拒絕讀取 `bookings`、`expenses`、`memories` 與敏感欄位函式，並以 pgTAP 測試。編輯與批准函式對 OAuth token 開放（MCP 工具需要）；直接呼叫時權限與使用者的 App session 相同，但略過伺服器的重算與確認，列為殘餘風險。
 
+撤銷授權（`revokeGrant`）會刪除 Auth session：refresh token 立即失效，`/api/mcp` 的 `guardMcpRequest` 在 claim 檢查與速率限制之後以 `auth.getUser(token)` 向 Auth server 確認 session 仍存在且使用者等於 `sub`（失敗或例外一律 401，fail closed），所以撤銷後 MCP 即時停止。直接呼叫 PostgREST 的 access token 只驗簽章與到期，撤銷後仍可用到 `exp`（最長一小時）；不在資料庫端處理（每次請求查 `auth.sessions` 會讓所有 RLS 查詢變慢），列為殘餘風險，畫面只顯示「已撤銷」。
+
 ## 6. 階段
 
 | 階段 | 內容 | 完成條件 |

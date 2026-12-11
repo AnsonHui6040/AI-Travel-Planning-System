@@ -20,6 +20,9 @@ export interface McpGuardDeps {
   siteUrl: string;
   allowedOrigins: readonly string[];
   verifyToken: (token: string) => Promise<McpClaims | null>;
+  // 向 Auth server 確認 token 對應的 session 仍存在（撤銷會刪除 session，getClaims 只驗簽章與到期看不出來）；
+  // 回傳使用者編號，session 已刪除或驗證失敗回 null
+  sessionUserId: (token: string) => Promise<string | null>;
   checkRateLimit: (token: string, endpoint: string, limit: number, windowSeconds: number) => Promise<boolean>;
 }
 
@@ -79,6 +82,15 @@ export async function guardMcpRequest(request: Request, deps: McpGuardDeps): Pro
 
   const allowed = await deps.checkRateLimit(token, MCP_ENDPOINT, MCP_RATE_LIMIT, MCP_RATE_WINDOW_SECONDS);
   if (!allowed) return deny(429, "請求過於頻繁，請稍後再試", { "retry-after": String(MCP_RATE_WINDOW_SECONDS) });
+
+  // 最後才問 Auth server：撤銷授權會刪除 session，已發出的 access token 簽章仍有效，只有這一步擋得住
+  let liveUserId: string | null;
+  try {
+    liveUserId = await deps.sessionUserId(token);
+  } catch {
+    liveUserId = null; // fail closed
+  }
+  if (liveUserId !== claims.sub) return invalid();
 
   return { ok: true, token, user: { id: claims.sub, clientId: claims.client_id } };
 }
